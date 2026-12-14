@@ -19,9 +19,11 @@
     const URL_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
     const state = {
-      store: { version: 2, groups: [], assignments: {} },
+      store: { version: 2, groups: [], assignments: {}, titles: {} },
       meta: { conversations: {}, titleToId: {} },
+      domMeta: {},
       draggingConvId: '',
+      draggingTitle: '',
       lastRightClicked: null,
       rightClickAt: 0
     };
@@ -439,9 +441,19 @@
       persistStore();
     }
 
-    function assignConversation(convId, groupId) {
+    function assignConversation(convId, groupId, explicitTitle) {
       const cid = String(convId || '').trim().toLowerCase();
       if (!UUID_RE.test(cid)) return;
+      if (!state.store.titles || typeof state.store.titles !== 'object') state.store.titles = {};
+      const resolvedTitle = String(
+        explicitTitle ||
+        (state.domMeta[cid] && state.domMeta[cid].title) ||
+        (state.meta && state.meta.conversations && state.meta.conversations[cid] && state.meta.conversations[cid].title) ||
+        ''
+      ).trim();
+      if (resolvedTitle) {
+        state.store.titles[cid] = resolvedTitle;
+      }
       if (!groupId) {
         delete state.store.assignments[cid];
       } else {
@@ -557,6 +569,32 @@
       return box;
     }
 
+    const REL_TIME_RE = /^(\d+\s*[smhdw]|刚刚|刚才|刚刚更新|\d+\s*(秒|分钟|小时|天|周|个月)前?|\d+mo)$/i;
+
+    function extractTitleAndTimeFromRow(row) {
+      if (!row) return { title: '', time: '' };
+      const parts = [];
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const pe = node.parentElement;
+        if (pe && pe.closest('.agy-sg-running-tag')) continue;
+        const t = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
+        if (t) parts.push(t);
+      }
+      let time = '';
+      const titleParts = [];
+      for (const p of parts) {
+        if (!time && REL_TIME_RE.test(p)) {
+          time = p;
+        } else {
+          titleParts.push(p);
+        }
+      }
+      const title = titleParts[0] || '';
+      return { title, time };
+    }
+
     function renderFolders(sidebar) {
       const box = ensureFoldersContainer(sidebar);
       if (!box) return;
@@ -570,14 +608,24 @@
 
       const activeConvId = getActiveConvId();
       const convMap = (state.meta && state.meta.conversations) || {};
+      const savedTitles = (state.store && state.store.titles) || {};
 
       // Group assigned conversations by groupId, sorted by updatedMs desc
       const byGroup = new Map(state.store.groups.map((g) => [g.id, []]));
       for (const [cid, gid] of Object.entries(state.store.assignments)) {
         if (!byGroup.has(gid)) continue;
-        const info = convMap[cid] || { id: cid, title: `对话 ${cid.slice(0, 8)}`, updatedMs: 0, isRunning: false, archived: false };
-        if (info.archived) continue;
-        byGroup.get(gid).push(info);
+        const lsInfo = convMap[cid] || {};
+        if (lsInfo.archived) continue;
+        const domInfo = state.domMeta[cid] || {};
+        const title = domInfo.title || lsInfo.title || savedTitles[cid] || `对话 ${cid.slice(0, 8)}`;
+        const timeStr = domInfo.time || fmtRelativeTime(lsInfo.updatedMs);
+        byGroup.get(gid).push({
+          id: cid,
+          title,
+          timeStr,
+          updatedMs: lsInfo.updatedMs || 0,
+          isRunning: Boolean(lsInfo.isRunning)
+        });
       }
       for (const list of byGroup.values()) {
         list.sort((a, b) => (b.updatedMs || 0) - (a.updatedMs || 0));
@@ -589,14 +637,13 @@
           ? `<div class="agy-sg-empty-hint">拖动对话或右键移入</div>`
           : items.map((c) => {
               const isCur = c.id === activeConvId;
-              const timeStr = fmtRelativeTime(c.updatedMs);
               return `
                 <div class="agy-sg-item ${isCur ? 'is-current' : ''}" data-conv-id="${escapeHtml(c.id)}" draggable="true" title="${escapeHtml(c.title)}">
                   <div class="agy-sg-item-left">
                     ${c.isRunning ? '<span class="agy-sg-run-dot" title="执行中"></span>' : ''}
                     <span class="agy-sg-item-title">${escapeHtml(c.title)}</span>
                   </div>
-                  ${timeStr ? `<span class="agy-sg-item-time">${escapeHtml(timeStr)}</span>` : ''}
+                  ${c.timeStr ? `<span class="agy-sg-item-time">${escapeHtml(c.timeStr)}</span>` : ''}
                 </div>
               `;
             }).join('');
@@ -645,7 +692,7 @@
           const cid = state.draggingConvId ||
             (e.dataTransfer && (e.dataTransfer.getData('text/agy-conv-id') || e.dataTransfer.getData('text/plain'))) || '';
           const clean = String(cid).trim().toLowerCase();
-          if (clean && UUID_RE.test(clean)) assignConversation(clean, gid);
+          if (clean && UUID_RE.test(clean)) assignConversation(clean, gid, state.draggingTitle);
         });
 
         const hdr = sec.querySelector('[data-group-header]');
@@ -694,15 +741,28 @@
       const groupById = new Map(state.store.groups.map((g) => [g.id, g]));
       const convMap = (state.meta && state.meta.conversations) || {};
       const rows = getNativeSidebarRows(sidebar);
+      let titlesDirty = false;
+      if (!state.store.titles || typeof state.store.titles !== 'object') state.store.titles = {};
 
       for (const { row, convId } of rows) {
         row.setAttribute('data-agy-sg-native-id', convId);
+
+        // Harvest real visible title and relative time straight from the native sidebar row
+        const harvested = extractTitleAndTimeFromRow(row);
+        if (harvested.title) {
+          state.domMeta[convId] = harvested;
+          if (state.store.assignments[convId] && state.store.titles[convId] !== harvested.title) {
+            state.store.titles[convId] = harvested.title;
+            titlesDirty = true;
+          }
+        }
 
         if (!row.dataset.agySgBound) {
           row.dataset.agySgBound = '1';
           row.setAttribute('draggable', 'true');
           row.addEventListener('dragstart', (e) => {
             state.draggingConvId = convId;
+            state.draggingTitle = (state.domMeta[convId] && state.domMeta[convId].title) || extractTitleAndTimeFromRow(row).title || '';
             if (e.dataTransfer) {
               e.dataTransfer.setData('text/plain', convId);
               e.dataTransfer.setData('text/agy-conv-id', convId);
@@ -711,11 +771,11 @@
           });
           row.addEventListener('dragend', () => {
             state.draggingConvId = '';
+            state.draggingTitle = '';
             document.querySelectorAll('.is-drop-hover').forEach((n) => n.classList.remove('is-drop-hover'));
           });
           row.addEventListener('contextmenu', (e) => {
-            const cInfo = (state.meta && state.meta.conversations && state.meta.conversations[convId]) || null;
-            const title = (cInfo && cInfo.title) || (row.textContent || '').trim().slice(0, 24);
+            const title = (state.domMeta[convId] && state.domMeta[convId].title) || extractTitleAndTimeFromRow(row).title || '';
             state.lastRightClicked = { convId, title, x: e.clientX, y: e.clientY };
             state.rightClickAt = Date.now();
             setTimeout(() => tryInjectIntoNativeMenus(), 50);
@@ -757,6 +817,9 @@
           existingBadges.forEach((b) => b.remove());
           row.classList.add('agy-sg-hidden-native');
         }
+      }
+      if (titlesDirty) {
+        ipcRenderer.invoke('agy-sidebar-groups:save', state.store).catch(() => {});
       }
     }
 
@@ -870,8 +933,8 @@
       injectStyles();
       const sidebarScroll = findSidebarScrollContainer();
       if (!sidebarScroll) return;
-      renderFolders(sidebarScroll);
       syncNativeRows(sidebarScroll);
+      renderFolders(sidebarScroll);
     }
 
     async function refreshMeta(force = false) {

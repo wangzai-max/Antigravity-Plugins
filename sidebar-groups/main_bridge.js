@@ -53,7 +53,17 @@
           }
         }
       }
-      return { version: 2, groups, assignments };
+      const titles = {};
+      if (raw && raw.titles && typeof raw.titles === 'object') {
+        for (const [convId, t] of Object.entries(raw.titles)) {
+          const k = String(convId || '').trim().toLowerCase();
+          const v = String(t || '').trim().slice(0, 120);
+          if (UUID_RE.test(k) && v) {
+            titles[k] = v;
+          }
+        }
+      }
+      return { version: 2, groups, assignments, titles };
     }
 
     function loadStore() {
@@ -157,7 +167,13 @@
         if (!item || typeof item !== 'object') continue;
         const cid = String(id).trim().toLowerCase();
         if (!UUID_RE.test(cid)) continue;
-        const title = String((item.annotations && item.annotations.title) || item.summary || '').trim() || `对话 ${cid.slice(0, 8)}`;
+        const title = String(
+          (item.annotations && item.annotations.title) ||
+          item.title ||
+          (item.trajectoryMetadata && item.trajectoryMetadata.title) ||
+          item.summary ||
+          ''
+        ).trim();
         const updatedMs = item.lastModifiedTime ? (Date.parse(item.lastModifiedTime) || 0) : 0;
         const isRunning = item.status === 'CASCADE_RUN_STATUS_RUNNING' ||
           (Array.isArray(item.waitingSteps) && item.waitingSteps.length > 0);
