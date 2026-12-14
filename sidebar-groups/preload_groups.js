@@ -13,6 +13,7 @@
     const IDS = {
       style: 'agy-sg-style',
       hideStyle: 'agy-sg-hide-style',
+      svgDefs: 'agy-sg-svg-defs',
       container: 'agy-sg-folders',
       ghost: 'agy-sg-drag-ghost',
       menu: 'agy-sg-ctx-menu',
@@ -189,6 +190,7 @@
     }
 
     function injectStyles() {
+      ensureSharedSvgDefs();
       if (document.getElementById(IDS.style)) return;
       const style = document.createElement('style');
       style.id = IDS.style;
@@ -382,15 +384,30 @@
 }
 .agy-sg-spinner {
   display: block;
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
-  color: var(--muted-foreground, #9ca3af);
-  animation: agySgSpin 0.9s linear infinite;
+  animation: agySgSpin 1.45s linear infinite;
+  filter: drop-shadow(0 0 2.5px rgba(96, 165, 250, 0.32));
+}
+.agy-sg-spinner-arc {
+  animation: agySgGeminiDash 1.45s ease-in-out infinite;
+}
+[data-agy-sg-sidebar="1"] [data-cascade-id] svg.animate-spin,
+[data-agy-sg-sidebar="1"] [data-conversation-id] svg.animate-spin {
+  width: 16px !important;
+  height: 16px !important;
+  color: #60A5FA !important;
+  filter: drop-shadow(0 0 2.5px rgba(96, 165, 250, 0.32));
 }
 @keyframes agySgSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+@keyframes agySgGeminiDash {
+  0% { stroke-dasharray: 4 36; stroke-dashoffset: 0; }
+  50% { stroke-dasharray: 24 16; stroke-dashoffset: -10; }
+  100% { stroke-dasharray: 4 36; stroke-dashoffset: -36; }
 }
 .agy-sg-more-toggle {
   display: flex;
@@ -613,6 +630,25 @@ body.agy-sg-dragging-body {
 }
 `;
       (document.head || document.documentElement).appendChild(style);
+      ensureSharedSvgDefs();
+    }
+
+    function ensureSharedSvgDefs() {
+      if (document.getElementById(IDS.svgDefs)) return;
+      const svgNS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(svgNS, 'svg');
+      svg.id = IDS.svgDefs;
+      svg.setAttribute('aria-hidden', 'true');
+      svg.setAttribute('width', '0');
+      svg.setAttribute('height', '0');
+      svg.style.cssText = 'position:fixed;width:0;height:0;opacity:0;pointer-events:none;overflow:hidden;';
+      svg.innerHTML = `<defs><linearGradient id="agy-sg-gemini-grad" x1="0" y1="0" x2="16" y2="16" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4285F4"/><stop offset="52%" stop-color="#8B5CF6"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>`;
+      state.isMutatingOwnDom = true;
+      try {
+        (document.body || document.documentElement).appendChild(svg);
+      } finally {
+        state.isMutatingOwnDom = false;
+      }
     }
 
     async function persistStore() {
@@ -1387,7 +1423,7 @@ body.agy-sg-dragging-body {
       return box;
     }
 
-    const SPINNER_SVG = `<svg class="agy-sg-spinner" viewBox="0 0 16 16" fill="none" aria-label="执行中"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.8"></circle><path d="M13.5 8a5.5 5.5 0 0 0-5.5-5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg>`;
+    const SPINNER_SVG = `<svg class="agy-sg-spinner" viewBox="0 0 16 16" fill="none" aria-label="执行中"><circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-opacity="0.16" stroke-width="1.85"></circle><circle cx="8" cy="8" r="5.6" stroke="url(#agy-sg-gemini-grad)" stroke-width="2" stroke-linecap="round" class="agy-sg-spinner-arc"></circle></svg>`;
     const ARCHIVE_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="3" rx="1"></rect><path d="M3 5.5v7A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5v-7"></path><path d="M8 7.5v4"></path><path d="M6.2 9.8L8 11.6l1.8-1.8"></path></svg>`;
     const MORE_VERT_SVG = `<svg viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="3.8" r="1.15"></circle><circle cx="8" cy="8" r="1.15"></circle><circle cx="8" cy="12.2" r="1.15"></circle></svg>`;
 
@@ -1840,7 +1876,7 @@ body.agy-sg-dragging-body {
     function isOwnDomNode(node) {
       const el = toElement(node);
       if (!el) return false;
-      return Boolean(el.closest(`#${IDS.container}, #${IDS.menu}, #${IDS.modal}, #${IDS.ghost}`));
+      return Boolean(el.closest(`#${IDS.container}, #${IDS.menu}, #${IDS.modal}, #${IDS.ghost}, #${IDS.svgDefs}`));
     }
 
     async function init() {
