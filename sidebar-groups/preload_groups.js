@@ -12,6 +12,7 @@
 
     const IDS = {
       style: 'agy-sg-style',
+      hideStyle: 'agy-sg-hide-style',
       container: 'agy-sg-folders',
       menu: 'agy-sg-ctx-menu',
       modal: 'agy-sg-modal'
@@ -34,6 +35,7 @@
       lastRightClicked: null,
       rightClickAt: 0,
       lastRenderedHtml: '__init__',
+      lastHideCss: '__init__',
       lastMetaSig: '',
       cachedSidebar: null,
       activeDropSec: null,
@@ -378,8 +380,12 @@
   margin: 0 !important;
 }
 .agy-sg-ungroup-hover {
-  outline: 1px dashed rgba(156, 163, 175, 0.55);
+  outline: 1.5px dashed rgba(156, 163, 175, 0.65);
   outline-offset: -2px;
+  background: color-mix(in srgb, var(--foreground, #fff) 3%, transparent);
+}
+.agy-sg-ungroup-hover * {
+  pointer-events: none !important;
 }
 .agy-sg-native-sep {
   height: 1px;
@@ -921,30 +927,91 @@
       document.querySelectorAll('.agy-sg-ungroup-hover').forEach((n) => n.classList.remove('agy-sg-ungroup-hover'));
     }
 
+    function syncDynamicHideRules() {
+      let styleEl = document.getElementById(IDS.hideStyle);
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = IDS.hideStyle;
+        (document.head || document.documentElement).appendChild(styleEl);
+      }
+      const validGroupIds = new Set(state.store.groups.map((g) => g.id));
+      const hiddenIds = Object.entries(state.store.assignments || {})
+        .filter(([cid, gid]) => UUID_RE.test(cid) && validGroupIds.has(gid))
+        .map(([cid]) => cid.toLowerCase())
+        .sort();
+
+      const hideProps = `{
+  position: fixed !important;
+  left: -9999px !important;
+  top: -9999px !important;
+  width: 240px !important;
+  height: 32px !important;
+  opacity: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+  margin: 0 !important;
+}`;
+      const css = hiddenIds.length === 0 ? '' : hiddenIds.map((cid) =>
+        `[data-agy-sg-sidebar="1"] [data-cascade-id="${cid}"],
+[data-agy-sg-sidebar="1"] [data-conversation-id="${cid}"],
+[data-agy-sg-sidebar="1"] a[href*="/c/${cid}"],
+[data-agy-sg-sidebar="1"] li:has(> [data-cascade-id="${cid}"]),
+[data-agy-sg-sidebar="1"] li:has(> [data-conversation-id="${cid}"]),
+[data-agy-sg-sidebar="1"] li:has(> a[href*="/c/${cid}"]) ${hideProps}`
+      ).join('\n');
+
+      if (state.lastHideCss === css) return;
+      state.lastHideCss = css;
+      state.isMutatingOwnDom = true;
+      try {
+        styleEl.textContent = css;
+      } finally {
+        state.isMutatingOwnDom = false;
+      }
+    }
+
     function bindNativeDropToUngroup(sidebarScroll) {
-      if (!sidebarScroll || sidebarScroll.dataset.agySgDropBound) return;
-      sidebarScroll.dataset.agySgDropBound = '1';
+      if (!sidebarScroll) return;
+      if (sidebarScroll.getAttribute('data-agy-sg-sidebar') !== '1') {
+        state.isMutatingOwnDom = true;
+        try { sidebarScroll.setAttribute('data-agy-sg-sidebar', '1'); } finally { state.isMutatingOwnDom = false; }
+      }
+      // Bind drop-to-ungroup on sidebarScroll's parent (entire left sidebar column) so dropping anywhere below #agy-sg-folders works!
+      const dropHost = sidebarScroll.parentElement || sidebarScroll;
+      if (dropHost.dataset.agySgDropBound) return;
+      dropHost.dataset.agySgDropBound = '1';
+
+      const isOutsideFolders = (ev) => {
+        const el = toElement(ev.target);
+        return !el || !el.closest(`#${IDS.container}`);
+      };
+
       const onOver = (e) => {
-        if (!state.draggingConvId) return;
-        if (!state.store.assignments[state.draggingConvId]) return;
+        if (!state.draggingConvId || !state.store.assignments[state.draggingConvId]) return;
+        if (!isOutsideFolders(e)) {
+          sidebarScroll.classList.remove('agy-sg-ungroup-hover');
+          return;
+        }
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
         if (!sidebarScroll.classList.contains('agy-sg-ungroup-hover')) {
           sidebarScroll.classList.add('agy-sg-ungroup-hover');
         }
       };
-      sidebarScroll.addEventListener('dragenter', onOver);
-      sidebarScroll.addEventListener('dragover', onOver);
-      sidebarScroll.addEventListener('dragleave', (e) => {
-        if (!sidebarScroll.contains(toElement(e.relatedTarget))) {
+
+      dropHost.addEventListener('dragenter', onOver);
+      dropHost.addEventListener('dragover', onOver);
+      dropHost.addEventListener('dragleave', (e) => {
+        if (!dropHost.contains(toElement(e.relatedTarget))) {
           sidebarScroll.classList.remove('agy-sg-ungroup-hover');
         }
       });
-      sidebarScroll.addEventListener('drop', (e) => {
-        clearDragVisuals();
-        const cid = state.draggingConvId ||
+      dropHost.addEventListener('drop', (e) => {
+        if (!isOutsideFolders(e)) return;
+        const rawCid = state.draggingConvId ||
           (e.dataTransfer && (e.dataTransfer.getData('text/agy-conv-id') || e.dataTransfer.getData('text/plain'))) || '';
-        const clean = String(cid).trim().toLowerCase();
+        const clean = String(rawCid).trim().toLowerCase();
+        clearDragVisuals();
         state.draggingConvId = '';
         state.draggingTitle = '';
         if (clean && UUID_RE.test(clean) && state.store.assignments[clean]) {
@@ -1385,6 +1452,7 @@
 
     function renderAll(force = false) {
       injectStyles();
+      syncDynamicHideRules();
       const sidebarScroll = findSidebarScrollContainer();
       if (!sidebarScroll) return;
       bindNativeDropToUngroup(sidebarScroll);
@@ -1422,7 +1490,11 @@
           state.draggingGroupId = gid;
           state.draggingConvId = '';
           state.draggingTitle = '';
-          if (box) box.classList.add('is-dragging-group');
+          if (box) {
+            requestAnimationFrame(() => {
+              if (state.draggingGroupId === gid) box.classList.add('is-dragging-group');
+            });
+          }
           if (e.dataTransfer) {
             e.dataTransfer.setData('text/agy-group-id', gid);
             e.dataTransfer.effectAllowed = 'move';
@@ -1434,7 +1506,13 @@
           state.draggingGroupId = '';
           state.draggingConvId = hit.convId;
           state.draggingTitle = hit.title;
-          if (box) box.classList.add('is-dragging-conv');
+          const startedCid = hit.convId;
+          if (box) {
+            // Defer pointer-events:none by 1 animation frame so dragging an item OUT of a group is never cancelled at dragstart!
+            requestAnimationFrame(() => {
+              if (state.draggingConvId === startedCid) box.classList.add('is-dragging-conv');
+            });
+          }
           if (e.dataTransfer) {
             e.dataTransfer.setData('text/plain', hit.convId);
             e.dataTransfer.setData('text/agy-conv-id', hit.convId);
@@ -1449,6 +1527,36 @@
         state.draggingGroupId = '';
         clearDragVisuals();
       }, true);
+
+      // Guaranteed drag-out-to-ungroup anywhere in the left sidebar below #agy-sg-folders
+      const isLeftSidebarUngroupZone = (e) => {
+        if (!state.draggingConvId || !state.store.assignments[state.draggingConvId]) return false;
+        const el = toElement(e.target);
+        if (el && el.closest(`#${IDS.container}`)) return false;
+        const sb = state.cachedSidebar && state.cachedSidebar.isConnected ? state.cachedSidebar : findSidebarScrollContainer();
+        if (!sb) return false;
+        const r = sb.getBoundingClientRect();
+        return e.clientX >= Math.max(0, r.left - 8) && e.clientX <= r.right + 12 && e.clientY >= r.top - 8;
+      };
+      document.addEventListener('dragover', (e) => {
+        if (!isLeftSidebarUngroupZone(e)) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        const sb = state.cachedSidebar;
+        if (sb && !sb.classList.contains('agy-sg-ungroup-hover')) sb.classList.add('agy-sg-ungroup-hover');
+      });
+      document.addEventListener('drop', (e) => {
+        if (!isLeftSidebarUngroupZone(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const cid = state.draggingConvId;
+        clearDragVisuals();
+        state.draggingConvId = '';
+        state.draggingTitle = '';
+        if (cid && UUID_RE.test(cid) && state.store.assignments[cid]) {
+          assignConversation(cid, '');
+        }
+      });
 
       document.addEventListener('contextmenu', (e) => {
         const hit = findConvRowFromEventTarget(e.target);

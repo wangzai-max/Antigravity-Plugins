@@ -160,7 +160,10 @@ function testPreloadBehaviors() {
   const containerCss = src.match(/#\$\{IDS\.container\}\s*\{[\s\S]*?\}/);
   assert(containerCss && !containerCss[0].includes('border-bottom'), 'Folders container must NOT render a bottom divider line');
   assert(src.includes('font-size: 13.5px;'), 'Group header font size must be enlarged to 13.5px');
-  assert(src.includes('if (state.draggingConvId || state.draggingGroupId) return;'), 'renderFolders must freeze DOM rebuild during active drag');
+  assert(src.includes('function syncDynamicHideRules()'), 'Must use dynamic CSS attribute rules to prevent React className overwrite flicker');
+  assert(src.includes('[data-agy-sg-sidebar="1"] [data-cascade-id="${cid}"]'), 'Dynamic hide CSS must target data-cascade-id inside sidebar');
+  assert(src.includes('requestAnimationFrame(() => {\n              if (state.draggingConvId === startedCid) box.classList.add(\'is-dragging-conv\');'), 'Must defer is-dragging-conv by 1 rAF so dragging out of a group is never cancelled');
+  assert(src.includes('isLeftSidebarUngroupZone'), 'Must support dragging assigned items out anywhere in the left sidebar below folders');
   assert(src.includes('bindFoldersContainerDelegation'), 'Must use delegated drag/drop listeners on folders container');
   assert(src.includes("document.addEventListener('dragstart'"), 'Must capture dragstart globally for reliable dragging');
 
