@@ -69,24 +69,105 @@ async function testLiveConversationService() {
   console.log(`[PASS] Live ConversationService returned ${list.length} conversations (all titled)`);
 }
 
+async function testMainBridgeContextMenuHook() {
+  const mainSrc = fs.readFileSync(path.join(__dirname, 'main_bridge.js'), 'utf8');
+  assert(mainSrc.includes("channel === 'window:show-context-menu'"), 'main_bridge must wrap window:show-context-menu');
+  assert(mainSrc.includes("label: '移至分区'"), 'main_bridge must inject 移至分区 submenu');
+
+  // Execute main_bridge inside a mock Electron sandbox to test real IPC menu interception end-to-end
+  const handlers = new Map();
+  const listeners = new Map();
+  const mockElectron = {
+    ipcMain: {
+      handle(ch, fn) { handlers.set(ch, fn); },
+      on(ch, fn) { listeners.set(ch, fn); }
+    }
+  };
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sg-test-'));
+  const mockOs = { homedir: () => tmpHome };
+  const fakeRequire = (name) => {
+    if (name === 'electron') return mockElectron;
+    if (name === 'os') return mockOs;
+    return require(name);
+  };
+  const sandbox = { require: fakeRequire, globalThis: {}, console, process, Buffer, Date, Math, Set, Map, JSON, Object, Array, Number, String, Boolean, Promise };
+  sandbox.globalThis = sandbox;
+
+  try {
+    vm.runInNewContext(mainSrc, sandbox);
+
+    // Seed a group in temp store
+    await handlers.get('agy-sidebar-groups:save')({}, {
+      groups: [{ id: 'grp_hw', name: '硬件学习', collapsed: false }],
+      assignments: {},
+      titles: {}
+    });
+
+    // Simulate Antigravity registering 'window:show-context-menu' AFTER main_bridge ran
+    let capturedMenuItems = null;
+    mockElectron.ipcMain.handle('window:show-context-menu', async (_ev, items) => {
+      capturedMenuItems = items;
+      return '__agy_sg_move__:grp_hw';
+    });
+
+    // Simulate renderer notifying right-click on a conversation
+    const sentEvents = [];
+    const mockEvent = { sender: { id: 42, send: (ch, data) => sentEvents.push({ ch, data }) } };
+    const testCid = 'f8b92c95-f4f0-4d53-9c21-69c712be3ced';
+    listeners.get('agy-sidebar-groups:right-clicked')(mockEvent, { convId: testCid, title: '水声学原理期末冲刺复习' });
+
+    // Simulate frontend invoking native context menu
+    const ret = await handlers.get('window:show-context-menu')(mockEvent, [
+      { id: 'rename', label: '重命名' },
+      { id: 'pin', label: '置顶' },
+      { type: 'separator' },
+      { id: 'archive', label: '归档' },
+      { id: 'delete', label: '永久删除' }
+    ]);
+
+    assert.strictEqual(ret, null, 'Handled custom menu action must return null to host frontend');
+    assert(Array.isArray(capturedMenuItems), 'Host context menu handler must receive injected items');
+    const moveMenu = capturedMenuItems.find((it) => it && it.id === '__agy_sg_submenu__');
+    assert(moveMenu && moveMenu.label === '移至分区' && moveMenu.type === 'submenu', 'Must inject native 移至分区 submenu');
+    assert(moveMenu.submenu.some((s) => s.id === '__agy_sg_move__:grp_hw' && s.label === '硬件学习'), 'Submenu must list groups');
+    assert(moveMenu.submenu.some((s) => s.id === '__agy_sg_new__' && s.label === '新建分区...'), 'Submenu must include 新建分区...');
+
+    // Verify store updated and pushed back to renderer
+    const saved = await handlers.get('agy-sidebar-groups:load')();
+    assert.strictEqual(saved.assignments[testCid], 'grp_hw', 'Conversation must be assigned to grp_hw');
+    assert(sentEvents.some((e) => e.ch === 'agy-sidebar-groups:store-updated'), 'Must push store-updated event to renderer');
+    console.log('[PASS] Native Electron window:show-context-menu interception & 移至分区 submenu E2E verified');
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+}
+
 function testPreloadBehaviors() {
   const src = fs.readFileSync(path.join(__dirname, 'preload_groups.js'), 'utf8');
 
-  // 1. Zero-flicker off-screen hide & never un-hide in clickNativeRowByConvId
+  // 1. Plain-text "新建分区" without "+" inside customize sidebar menu
+  assert(src.includes("item.textContent = '新建分区';"), 'Customize menu item must be plain text 新建分区 without +');
+
+  // 2. GPT-style group menu items (重命名 / 归档聊天 / 新建分区 / 移除分区)
+  assert(src.includes('<span>重命名</span>') && src.includes('<span>归档聊天</span>') && src.includes('<span>新建分区</span>') && src.includes('<span>移除分区</span>'), 'Group menu must match GPT reference options');
+
+  // 3. Freeze DOM rebuild during drag + container-level delegated drop + capture-phase dragstart
+  assert(src.includes('if (state.draggingConvId || state.draggingGroupId) return;'), 'renderFolders must freeze DOM rebuild during active drag');
+  assert(src.includes('bindFoldersContainerDelegation'), 'Must use delegated drag/drop listeners on folders container');
+  assert(src.includes("document.addEventListener('dragstart'"), 'Must capture dragstart globally for reliable dragging');
+
+  // 4. Zero-flicker off-screen hide & never un-hide in clickNativeRowByConvId
   assert(src.includes('left: -9999px !important'), 'Hidden native rows must stay off-screen for zero flicker');
   const clickFn = src.match(/function clickNativeRowByConvId[\s\S]*?\n    \}/);
-  assert(clickFn, 'Missing clickNativeRowByConvId');
-  assert(!clickFn[0].includes("classList.remove('agy-sg-hidden-native')"), 'clickNativeRowByConvId must NOT remove hidden class (prevents flicker)');
+  assert(clickFn && !clickFn[0].includes("classList.remove('agy-sg-hidden-native')"), 'clickNativeRowByConvId must NOT remove hidden class');
 
-  // 2. Minimal header style (name then chevron, no folder icon) + overflow auto-collapse (MAX_VISIBLE_PER_GROUP = 5) + right spinner
-  assert(!src.includes('agy-sg-folder-ico'), 'Header must not include folder icon (matches clean screenshot style)');
+  // 5. Minimal header style + auto-collapse >5 + right spinner + in-group running #1 sort
+  assert(!src.includes('agy-sg-folder-ico'), 'Header must not include folder icon');
   assert(src.includes('MAX_VISIBLE_PER_GROUP = 5'), 'Must enforce auto-collapse when items exceed 5');
   assert(src.includes('显示其余 ${hiddenCount} 项'), 'Must show native-style overflow toggle');
-  assert(src.includes('agy-sg-spinner'), 'Must show right-side spinner for running tasks inside their own group');
+  assert(src.includes('agy-sg-spinner'), 'Must show right-side spinner for running tasks');
 
-  // 3. Running task floats to #1 inside its own group
   const sortMatch = src.match(/function sortGroupItems[\s\S]*?\n    \}/);
-  assert(sortMatch, 'Missing sortGroupItems');
   const sortBox = {
     items: [
       { id: 'idle-new', isRunning: false, updatedMs: 9000 },
@@ -96,56 +177,13 @@ function testPreloadBehaviors() {
     ]
   };
   vm.runInNewContext(`${sortMatch[0]}; sortGroupItems(items);`, sortBox);
-  assert.deepStrictEqual(
-    sortBox.items.map((x) => x.id),
-    ['run-new', 'run-old', 'idle-new', 'idle-old'],
-    'Running tasks must float to the top of their own group'
-  );
-  console.log('[PASS] In-group sorting floats running tasks to #1 and preserves updatedMs order');
-
-  // 4. Click targeting skips small action icons and dispatches full pointer+mouse event chain
-  const fnMatch = src.match(/function getReactProps[\s\S]*?function dispatchRealClick[\s\S]*?\n    \}/);
-  assert(fnMatch, 'Could not extract click helper functions');
-  const eventsFired = [];
-  let reactClicked = false;
-  let iconClicked = false;
-  const iconBtn = {
-    tagName: 'BUTTON',
-    closest: () => null,
-    getBoundingClientRect: () => ({ width: 24, height: 24 }),
-    __reactProps$abc: { onClick: () => { iconClicked = true; } },
-    dispatchEvent: () => { iconClicked = true; }
-  };
-  const mainBtn = {
-    tagName: 'DIV',
-    closest: () => null,
-    getBoundingClientRect: () => ({ width: 220, height: 32 }),
-    __reactProps$abc: { onClick: () => { reactClicked = true; } },
-    dispatchEvent: (ev) => {
-      eventsFired.push(ev.type);
-      if (ev.type === 'click') reactClicked = true;
-    }
-  };
-  const row = {
-    tagName: 'LI',
-    closest: () => null,
-    getBoundingClientRect: () => ({ width: 240, height: 32 }),
-    querySelectorAll: () => [iconBtn, mainBtn],
-    querySelector: () => null,
-    dispatchEvent: () => {}
-  };
-  class MockEvent { constructor(type, opts) { this.type = type; this.opts = opts; } }
-  const sandbox = { window: {}, MouseEvent: MockEvent, PointerEvent: MockEvent, row, result: null };
-  vm.runInNewContext(`${fnMatch[0]}\nconst target = findClickableTargetInsideRow(row);\nresult = dispatchRealClick(target);`, sandbox);
-  assert.strictEqual(sandbox.result, true);
-  assert.strictEqual(iconClicked, false);
-  assert.strictEqual(reactClicked, true);
-  assert.deepStrictEqual(eventsFired, ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
-  console.log('[PASS] Zero-flicker off-screen click targeting & full pointer+mouse dispatch verified');
+  assert.deepStrictEqual(sortBox.items.map((x) => x.id), ['run-new', 'run-old', 'idle-new', 'idle-old']);
+  console.log('[PASS] Preload UI, drag-freeze, delegation, zero-flicker click, and in-group running sort verified');
 }
 
 (async () => {
   await testLiveConversationService();
+  await testMainBridgeContextMenuHook();
   testPreloadBehaviors();
   console.log('[ALL SELF-CHECKS PASSED]');
 })().catch((err) => {

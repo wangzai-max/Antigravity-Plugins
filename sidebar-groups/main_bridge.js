@@ -208,7 +208,6 @@
         }
       }
 
-      // Supplement running/waiting state from GetAllCascadeTrajectories (catches waitingSteps approval states)
       const trajRes = await callConnectApi(hub, '/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories', {});
       const summaries = (trajRes && trajRes.trajectorySummaries && typeof trajRes.trajectorySummaries === 'object') ? trajRes.trajectorySummaries : {};
       for (const [id, item] of Object.entries(summaries)) {
@@ -239,9 +238,143 @@
       return cachedMeta.data;
     }
 
+    async function updateConversationAnnotations(convId, annotations) {
+      const cid = String(convId || '').trim().toLowerCase();
+      if (!UUID_RE.test(cid) || !annotations || typeof annotations !== 'object') return { ok: false };
+      const hub = discoverLiveHubDaemon();
+      if (!hub) return { ok: false };
+      const res = await callConnectApi(hub, '/product.v1.ConversationService/UpdateConversation', {
+        conversationId: cid,
+        annotations
+      });
+      cachedMeta.fetchedAt = 0;
+      return { ok: Boolean(res), conversation: res && res.conversation };
+    }
+
+    async function deleteConversationApi(convId) {
+      const cid = String(convId || '').trim().toLowerCase();
+      if (!UUID_RE.test(cid)) return { ok: false };
+      const hub = discoverLiveHubDaemon();
+      if (!hub) return { ok: false };
+      const res = await callConnectApi(hub, '/product.v1.ConversationService/DeleteConversation', {
+        conversationId: cid
+      });
+      cachedMeta.fetchedAt = 0;
+      return { ok: Boolean(res) };
+    }
+
     ipcMain.handle('agy-sidebar-groups:load', async () => loadStore());
     ipcMain.handle('agy-sidebar-groups:save', async (_event, next) => saveStore(next));
     ipcMain.handle('agy-sidebar-groups:meta', async (_event, force) => fetchAllConversationsMeta(Boolean(force)));
+    ipcMain.handle('agy-sidebar-groups:update-conv', async (_event, convId, annotations) => updateConversationAnnotations(convId, annotations));
+    ipcMain.handle('agy-sidebar-groups:delete-conv', async (_event, convId) => deleteConversationApi(convId));
+
+    // Track last right-clicked sidebar conversation per webContents so we can inject "移至分区" into native Electron context menus
+    const lastRightClickBySender = new Map();
+    ipcMain.on('agy-sidebar-groups:right-clicked', (event, payload) => {
+      try {
+        const senderId = event && event.sender ? event.sender.id : 0;
+        const cid = payload && typeof payload.convId === 'string' ? payload.convId.trim().toLowerCase() : '';
+        const title = payload && typeof payload.title === 'string' ? payload.title.trim().slice(0, 120) : '';
+        if (senderId && UUID_RE.test(cid)) {
+          lastRightClickBySender.set(senderId, { convId: cid, title, at: Date.now() });
+        }
+      } catch {}
+    });
+
+    function buildNativeMoveSubmenuFromStore(store, convId) {
+      const curGid = (store.assignments && store.assignments[convId]) || '';
+      const curGrp = (store.groups || []).find((g) => g.id === curGid) || null;
+      const submenu = [];
+      for (const g of (store.groups || [])) {
+        submenu.push({
+          id: `__agy_sg_move__:${g.id}`,
+          label: g.name,
+          type: 'checkbox',
+          checked: curGid === g.id
+        });
+      }
+      if (curGrp) {
+        submenu.push({
+          id: '__agy_sg_remove__',
+          label: `从“${curGrp.name}”中移除`
+        });
+      }
+      if (submenu.length > 0) submenu.push({ type: 'separator' });
+      submenu.push({
+        id: '__agy_sg_new__',
+        label: '新建分区...'
+      });
+      return {
+        id: '__agy_sg_submenu__',
+        label: '移至分区',
+        type: 'submenu',
+        submenu
+      };
+    }
+
+    function isConversationMenuItems(items) {
+      if (!Array.isArray(items) || items.length === 0) return false;
+      const joined = items.map((it) => String((it && it.label) || '')).join(' ');
+      return /Rename|Pin|Archive|Delete|Unread|重命名|置顶|归档|删除|未读/i.test(joined);
+    }
+
+    // Wrap ipcMain.handle BEFORE app.whenReady() registers 'window:show-context-menu'
+    const origIpcMainHandle = ipcMain.handle.bind(ipcMain);
+    ipcMain.handle = function (channel, listener) {
+      if (channel === 'window:show-context-menu' && typeof listener === 'function') {
+        return origIpcMainHandle(channel, async (event, items, ...rest) => {
+          try {
+            const senderId = event && event.sender ? event.sender.id : 0;
+            const ctx = senderId ? lastRightClickBySender.get(senderId) : null;
+            const alreadyInjected = Array.isArray(items) && items.some((it) => it && it.id === '__agy_sg_submenu__');
+            if (
+              ctx &&
+              Date.now() - ctx.at < 2500 &&
+              Array.isArray(items) &&
+              !alreadyInjected &&
+              isConversationMenuItems(items)
+            ) {
+              const store = loadStore();
+              const nextItems = [...items];
+              const submenuItem = buildNativeMoveSubmenuFromStore(store, ctx.convId);
+              const sepIdx = nextItems.findIndex((it, idx) =>
+                idx > 0 && /Archive|Delete|归档|删除/i.test(String((it && it.label) || ''))
+              );
+              if (sepIdx > 0) {
+                const insertPos = (nextItems[sepIdx - 1] && nextItems[sepIdx - 1].type === 'separator') ? sepIdx - 1 : sepIdx;
+                nextItems.splice(insertPos, 0, { type: 'separator' }, submenuItem);
+              } else {
+                nextItems.push({ type: 'separator' }, submenuItem);
+              }
+
+              const picked = await listener(event, nextItems, ...rest);
+              if (typeof picked === 'string' && picked.startsWith('__agy_sg_')) {
+                if (picked.startsWith('__agy_sg_move__:')) {
+                  const targetGid = picked.slice('__agy_sg_move__:'.length);
+                  const latest = loadStore();
+                  latest.assignments[ctx.convId] = targetGid;
+                  if (ctx.title) latest.titles[ctx.convId] = ctx.title;
+                  const saved = saveStore(latest);
+                  try { event.sender.send('agy-sidebar-groups:store-updated', saved); } catch {}
+                } else if (picked === '__agy_sg_remove__') {
+                  const latest = loadStore();
+                  delete latest.assignments[ctx.convId];
+                  const saved = saveStore(latest);
+                  try { event.sender.send('agy-sidebar-groups:store-updated', saved); } catch {}
+                } else if (picked === '__agy_sg_new__') {
+                  try { event.sender.send('agy-sidebar-groups:open-new-modal', { convId: ctx.convId, title: ctx.title }); } catch {}
+                }
+                return null;
+              }
+              return picked;
+            }
+          } catch {}
+          return listener(event, items, ...rest);
+        });
+      }
+      return origIpcMainHandle(channel, listener);
+    };
   } catch (err) {
     try { console.error('[AGY-Sidebar-Groups] main bridge error:', err); } catch {}
   }
