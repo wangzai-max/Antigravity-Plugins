@@ -388,26 +388,34 @@
   height: 16px;
   flex-shrink: 0;
   animation: agySgSpin 1.45s linear infinite;
-  filter: drop-shadow(0 0 2.5px rgba(96, 165, 250, 0.32));
 }
 .agy-sg-spinner-arc {
   animation: agySgGeminiDash 1.45s ease-in-out infinite;
 }
-[data-agy-sg-sidebar="1"] [data-cascade-id] svg.animate-spin,
-[data-agy-sg-sidebar="1"] [data-conversation-id] svg.animate-spin {
-  width: 16px !important;
-  height: 16px !important;
-  color: #60A5FA !important;
-  filter: drop-shadow(0 0 2.5px rgba(96, 165, 250, 0.32));
+.agy-sg-native-spin-hidden {
+  display: none !important;
+}
+.agy-sg-native-gemini-wrap {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+.agy-sg-native-spin-hidden + .agy-sg-native-gemini-wrap {
+  display: inline-flex;
+}
+.agy-sg-draggable-row:hover .agy-sg-native-gemini-wrap {
+  display: none !important;
 }
 @keyframes agySgSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
 @keyframes agySgGeminiDash {
-  0% { stroke-dasharray: 4 36; stroke-dashoffset: 0; }
-  50% { stroke-dasharray: 24 16; stroke-dashoffset: -10; }
-  100% { stroke-dasharray: 4 36; stroke-dashoffset: -36; }
+  0% { stroke-dasharray: 6 54; stroke-dashoffset: 0; }
+  50% { stroke-dasharray: 36 24; stroke-dashoffset: -14; }
+  100% { stroke-dasharray: 6 54; stroke-dashoffset: -53.4; }
 }
 .agy-sg-more-toggle {
   display: flex;
@@ -642,7 +650,7 @@ body.agy-sg-dragging-body {
       svg.setAttribute('width', '0');
       svg.setAttribute('height', '0');
       svg.style.cssText = 'position:fixed;width:0;height:0;opacity:0;pointer-events:none;overflow:hidden;';
-      svg.innerHTML = `<defs><linearGradient id="agy-sg-gemini-grad" x1="0" y1="0" x2="16" y2="16" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4285F4"/><stop offset="52%" stop-color="#8B5CF6"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>`;
+      svg.innerHTML = `<defs><linearGradient id="agy-sg-gemini-grad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#3B82F6"/><stop offset="52%" stop-color="#8B5CF6"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>`;
       state.isMutatingOwnDom = true;
       try {
         (document.body || document.documentElement).appendChild(svg);
@@ -1423,7 +1431,7 @@ body.agy-sg-dragging-body {
       return box;
     }
 
-    const SPINNER_SVG = `<svg class="agy-sg-spinner" viewBox="0 0 16 16" fill="none" aria-label="执行中"><circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-opacity="0.16" stroke-width="1.85"></circle><circle cx="8" cy="8" r="5.6" stroke="url(#agy-sg-gemini-grad)" stroke-width="2" stroke-linecap="round" class="agy-sg-spinner-arc"></circle></svg>`;
+    const SPINNER_SVG = `<svg class="agy-sg-spinner" viewBox="0 0 24 24" fill="none" shape-rendering="geometricPrecision" aria-label="执行中"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-opacity="0.14" stroke-width="2.1"></circle><circle cx="12" cy="12" r="8.5" stroke="url(#agy-sg-gemini-grad)" stroke-width="2.5" stroke-linecap="round" class="agy-sg-spinner-arc"></circle></svg>`;
     const ARCHIVE_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="3" rx="1"></rect><path d="M3 5.5v7A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5v-7"></path><path d="M8 7.5v4"></path><path d="M6.2 9.8L8 11.6l1.8-1.8"></path></svg>`;
     const MORE_VERT_SVG = `<svg viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="3.8" r="1.15"></circle><circle cx="8" cy="8" r="1.15"></circle><circle cx="8" cy="12.2" r="1.15"></circle></svg>`;
 
@@ -1506,6 +1514,72 @@ body.agy-sg-dragging-body {
       }
     }
 
+    function findNativeSpinElement(row) {
+      if (!row) return null;
+      const direct = row.querySelector('svg.animate-spin, [class*="animate-spin"], [data-testid*="spinner" i], [data-testid*="loading" i], [role="progressbar"]');
+      if (direct && !direct.closest('.agy-sg-native-gemini-wrap')) return direct;
+      const existing = row.querySelector('.agy-sg-native-spin-hidden');
+      if (existing) {
+        if (existing.getAttribute('data-agy-sg-spin-mode') === 'class') return null;
+        return existing;
+      }
+      const svgs = row.querySelectorAll('svg');
+      for (const svg of svgs) {
+        if (svg.closest('.agy-sg-native-gemini-wrap')) continue;
+        try {
+          const cs = window.getComputedStyle(svg);
+          if (cs.animationName && cs.animationName !== 'none') return svg;
+          const child = svg.querySelector('circle, path, g');
+          if (child) {
+            const ccs = window.getComputedStyle(child);
+            if (ccs.animationName && ccs.animationName !== 'none') return svg;
+          }
+        } catch {}
+      }
+      return null;
+    }
+
+    function syncNativeSpinners(sidebarScroll) {
+      if (!sidebarScroll) return;
+      ensureSharedSvgDefs();
+      const rows = getNativeSidebarRows(sidebarScroll);
+      state.isMutatingOwnDom = true;
+      try {
+        for (const { row } of rows) {
+          const nativeSpin = findNativeSpinElement(row);
+          if (nativeSpin && nativeSpin.parentElement) {
+            if (!nativeSpin.classList.contains('agy-sg-native-spin-hidden')) {
+              const hasSpinClass = /\banimate-spin\b/i.test(String(nativeSpin.getAttribute('class') || ''));
+              nativeSpin.setAttribute('data-agy-sg-spin-mode', hasSpinClass ? 'class' : 'anim');
+              nativeSpin.classList.add('agy-sg-native-spin-hidden');
+            }
+            const nextSib = nativeSpin.nextElementSibling;
+            if (!nextSib || !nextSib.classList.contains('agy-sg-native-gemini-wrap')) {
+              const wrap = document.createElement('span');
+              wrap.className = 'agy-sg-native-gemini-wrap';
+              wrap.setAttribute('data-agy-sg-spin-proxy', '1');
+              wrap.innerHTML = SPINNER_SVG;
+              nativeSpin.insertAdjacentElement('afterend', wrap);
+            }
+          } else {
+            row.querySelectorAll('.agy-sg-native-spin-hidden').forEach((n) => {
+              n.classList.remove('agy-sg-native-spin-hidden');
+              n.removeAttribute('data-agy-sg-spin-mode');
+            });
+          }
+          // Clean up any orphaned proxy whose React native spinner was unmounted
+          row.querySelectorAll('.agy-sg-native-gemini-wrap[data-agy-sg-spin-proxy="1"]').forEach((wrap) => {
+            const prev = wrap.previousElementSibling;
+            if (!prev || !prev.classList.contains('agy-sg-native-spin-hidden')) {
+              wrap.remove();
+            }
+          });
+        }
+      } finally {
+        state.isMutatingOwnDom = false;
+      }
+    }
+
     function syncNativeRows(sidebarScroll) {
       const rows = getNativeSidebarRows(sidebarScroll);
       let titlesDirty = false;
@@ -1534,6 +1608,8 @@ body.agy-sg-dragging-body {
       } finally {
         state.isMutatingOwnDom = false;
       }
+
+      syncNativeSpinners(sidebarScroll);
 
       if (titlesDirty) {
         origInvoke('agy-sidebar-groups:save', state.store).catch(() => {});
@@ -1876,7 +1952,7 @@ body.agy-sg-dragging-body {
     function isOwnDomNode(node) {
       const el = toElement(node);
       if (!el) return false;
-      return Boolean(el.closest(`#${IDS.container}, #${IDS.menu}, #${IDS.modal}, #${IDS.ghost}, #${IDS.svgDefs}`));
+      return Boolean(el.closest(`#${IDS.container}, #${IDS.menu}, #${IDS.modal}, #${IDS.ghost}, #${IDS.svgDefs}, .agy-sg-native-gemini-wrap`));
     }
 
     async function init() {
@@ -1901,12 +1977,16 @@ body.agy-sg-dragging-body {
 
       let timer = null;
       let menuTimer = null;
+      let spinTimer = null;
       const mo = new MutationObserver((mutations) => {
         if (state.isMutatingOwnDom) return;
         let hasExternalChange = false;
         let hasNewPopup = false;
+        let hasSidebarChange = false;
+        const sb = state.cachedSidebar && state.cachedSidebar.isConnected ? state.cachedSidebar : null;
         for (const m of mutations) {
           if (isOwnDomNode(m.target)) continue;
+          if (sb && sb.contains(m.target)) hasSidebarChange = true;
           if (m.addedNodes && m.addedNodes.length > 0) {
             for (const n of m.addedNodes) {
               const el = toElement(n);
@@ -1919,6 +1999,12 @@ body.agy-sg-dragging-body {
           } else if (m.removedNodes && m.removedNodes.length > 0) {
             hasExternalChange = true;
           }
+        }
+        if (hasSidebarChange && !spinTimer) {
+          spinTimer = setTimeout(() => {
+            spinTimer = null;
+            syncNativeSpinners(findSidebarScrollContainer());
+          }, 60);
         }
         if (hasNewPopup && !menuTimer) {
           menuTimer = setTimeout(() => {

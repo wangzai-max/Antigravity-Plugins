@@ -221,6 +221,8 @@ function testPreloadBehaviors() {
   assert(src.includes('.agy-sg-item:hover .agy-sg-item-actions'), 'Hover action buttons must toggle via pure CSS :hover');
   assert(src.includes('translate3d(') && src.includes('grabOffsetX') && src.includes('grabOffsetY'), 'Ghost drag must use grab-point anchoring + GPU translate3d');
   assert(src.includes('agy-sg-gemini-grad') && src.includes('agySgGeminiDash') && src.includes('width: 16px;'), 'Sidebar running spinner must use 16px Gemini gradient breathing ring');
+  assert(!src.includes('drop-shadow('), 'Spinner must NOT use CSS drop-shadow filter which blurs rotated small SVGs');
+  assert(src.includes('function syncNativeSpinners(') && src.includes('agy-sg-native-gemini-wrap'), 'Must non-destructively replace native sidebar spinners across all sidebar conversations');
 
   const ghostFnMatch = src.match(/function computeGhostPosition[\s\S]*?\n    \}/);
   assert(ghostFnMatch, 'Missing computeGhostPosition');
