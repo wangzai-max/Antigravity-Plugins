@@ -219,6 +219,14 @@ function testPreloadBehaviors() {
   assert(src.includes('sidebarScroll.insertBefore(box, sidebarScroll.firstChild)'), 'Folders container must mount inside sidebarScroll for unified scrolling');
   assert(src.includes('data-conv-archive=') && src.includes('data-conv-more='), 'Grouped conversation rows must include hover archive and vertical-more buttons');
   assert(src.includes('.agy-sg-item:hover .agy-sg-item-actions'), 'Hover action buttons must toggle via pure CSS :hover');
+  assert(src.includes('translate3d(') && src.includes('grabOffsetX') && src.includes('grabOffsetY'), 'Ghost drag must use grab-point anchoring + GPU translate3d');
+
+  const ghostFnMatch = src.match(/function computeGhostPosition[\s\S]*?\n    \}/);
+  assert(ghostFnMatch, 'Missing computeGhostPosition');
+  const gBox = { out: null };
+  vm.runInNewContext(`${ghostFnMatch[0]}; out = computeGhostPosition(145, 220, 85, 14, 240, 32, 1280, 800);`, gBox);
+  assert.strictEqual(gBox.out.gx, 60);
+  assert.strictEqual(gBox.out.gy, 206);
 
   const sortMatch = src.match(/function sortGroupItems[\s\S]*?\n    \}/);
   const sortBox = {

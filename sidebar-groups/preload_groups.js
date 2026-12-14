@@ -20,7 +20,7 @@
     };
 
     const MAX_VISIBLE_PER_GROUP = 5;
-    const DRAG_THRESHOLD_PX = 6;
+    const DRAG_THRESHOLD_PX = 4;
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const URL_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
     const ROW_SELECTOR = '[data-cascade-id], [data-conversation-id], a[href*="/c/"]';
@@ -39,9 +39,18 @@
         convId: '',
         title: '',
         groupId: '',
+        sourceEl: null,
+        ghostEl: null,
         startX: 0,
         startY: 0,
+        lastX: 0,
+        lastY: 0,
+        grabOffsetX: 16,
+        grabOffsetY: 16,
+        width: 224,
+        height: 32,
         pointerId: null,
+        autoScrollRaf: 0,
         targetKind: '', // 'group' | 'ungroup' | 'reorder' | ''
         targetGroupId: '',
         targetEl: null
@@ -414,32 +423,50 @@
   outline-offset: -2px;
   background: color-mix(in srgb, var(--foreground, #fff) 4%, transparent) !important;
 }
+.agy-sg-dragging-source {
+  opacity: 0.28 !important;
+}
 #${IDS.ghost} {
   position: fixed;
+  left: 0;
+  top: 0;
   z-index: 2147483647;
   pointer-events: none;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: 240px;
-  padding: 6px 10px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px;
   border-radius: 8px;
-  background: rgba(30, 32, 38, 0.94);
-  color: #f3f4f6;
-  border: 1px solid rgba(69, 117, 180, 0.7);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+  background: color-mix(in srgb, var(--popover, #24262d) 94%, transparent);
+  color: var(--foreground, #f3f4f6);
+  border: 1px solid rgba(69, 117, 180, 0.72);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
+  will-change: transform;
+  contain: layout style;
+}
+#${IDS.ghost}.is-group-ghost {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+#${IDS.ghost} .agy-sg-ghost-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 #${IDS.ghost} .agy-sg-ghost-tag {
   font-size: 11px;
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 4px;
-  background: rgba(69, 117, 180, 0.35);
+  background: rgba(69, 117, 180, 0.36);
   color: #dbeafe;
   flex-shrink: 0;
 }
@@ -1083,35 +1110,141 @@ body.agy-sg-dragging-body {
       return { targetKind: '', targetGroupId: '', targetEl: null };
     }
 
-    function updateGhost(x, y, text, badgeText) {
-      let ghost = document.getElementById(IDS.ghost);
+    function computeGhostPosition(clientX, clientY, grabOffsetX, grabOffsetY, width, height, viewportW, viewportH) {
+      const w = Math.max(80, Number(width) || 224);
+      const h = Math.max(24, Number(height) || 32);
+      const rawX = clientX - grabOffsetX;
+      const rawY = clientY - grabOffsetY;
+      const gx = Math.round(Math.max(-w + 24, Math.min(rawX, Math.max(0, viewportW - 24))));
+      const gy = Math.round(Math.max(0, Math.min(rawY, Math.max(0, viewportH - h))));
+      return { gx, gy };
+    }
+
+    function ensureGhostElement() {
+      let ghost = state.drag.ghostEl && state.drag.ghostEl.isConnected ? state.drag.ghostEl : document.getElementById(IDS.ghost);
       if (!ghost) {
         ghost = document.createElement('div');
         ghost.id = IDS.ghost;
         document.body.appendChild(ghost);
       }
-      ghost.style.left = Math.min(x + 14, window.innerWidth - 250) + 'px';
-      ghost.style.top = Math.min(y + 12, window.innerHeight - 44) + 'px';
-      const nextInner = `<span>${escapeHtml(text)}</span>${badgeText ? `<span class="agy-sg-ghost-tag">${escapeHtml(badgeText)}</span>` : ''}`;
-      if (ghost.dataset.sig !== nextInner) {
-        ghost.dataset.sig = nextInner;
-        ghost.innerHTML = nextInner;
+      state.drag.ghostEl = ghost;
+      ghost.classList.toggle('is-group-ghost', state.drag.kind === 'group');
+      ghost.style.width = Math.round(state.drag.width) + 'px';
+      ghost.style.height = Math.round(state.drag.height) + 'px';
+      return ghost;
+    }
+
+    function updateGhost(x, y, text, badgeText) {
+      const ghost = ensureGhostElement();
+      const { gx, gy } = computeGhostPosition(
+        x,
+        y,
+        state.drag.grabOffsetX,
+        state.drag.grabOffsetY,
+        state.drag.width,
+        state.drag.height,
+        window.innerWidth,
+        window.innerHeight
+      );
+      ghost.style.transform = `translate3d(${gx}px, ${gy}px, 0)`;
+      const nextSig = `${text}\u0000${badgeText}`;
+      if (ghost.dataset.sig !== nextSig) {
+        ghost.dataset.sig = nextSig;
+        ghost.innerHTML = `<span class="agy-sg-ghost-title">${escapeHtml(text)}</span>${badgeText ? `<span class="agy-sg-ghost-tag">${escapeHtml(badgeText)}</span>` : ''}`;
       }
     }
 
+    function stopAutoScrollLoop() {
+      if (state.drag.autoScrollRaf) {
+        try { cancelAnimationFrame(state.drag.autoScrollRaf); } catch {}
+        state.drag.autoScrollRaf = 0;
+      }
+    }
+
+    function applyDropTargetAt(x, y) {
+      const hit = hitTestPointerDrop(x, y, state.drag.kind, state.drag.convId, state.drag.groupId, state.store.assignments);
+      if (state.drag.targetEl !== hit.targetEl || state.drag.targetKind !== hit.targetKind) {
+        if (state.drag.targetEl) {
+          state.drag.targetEl.classList.remove('is-drop-hover');
+          state.drag.targetEl.classList.remove('is-group-drop-before');
+          state.drag.targetEl.classList.remove('agy-sg-ungroup-hover');
+        }
+        state.drag.targetEl = hit.targetEl;
+        state.drag.targetKind = hit.targetKind;
+        state.drag.targetGroupId = hit.targetGroupId;
+        if (hit.targetEl) {
+          if (hit.targetKind === 'group') hit.targetEl.classList.add('is-drop-hover');
+          else if (hit.targetKind === 'reorder') hit.targetEl.classList.add('is-group-drop-before');
+          else if (hit.targetKind === 'ungroup') hit.targetEl.classList.add('agy-sg-ungroup-hover');
+        }
+      }
+      let badge = '';
+      if (hit.targetKind === 'group') {
+        const grp = state.store.groups.find((g) => g.id === hit.targetGroupId);
+        badge = grp ? `→ ${grp.name}` : '';
+      } else if (hit.targetKind === 'ungroup') {
+        badge = '移出分区';
+      } else if (hit.targetKind === 'reorder') {
+        badge = '调整顺序';
+      }
+      updateGhost(x, y, state.drag.title, badge);
+    }
+
+    function startAutoScrollLoop() {
+      if (state.drag.autoScrollRaf) return;
+      const step = () => {
+        if (!state.drag.active) {
+          state.drag.autoScrollRaf = 0;
+          return;
+        }
+        const sb = (state.cachedSidebar && state.cachedSidebar.isConnected) ? state.cachedSidebar : findSidebarScrollContainer();
+        if (sb) {
+          const sbr = sb.getBoundingClientRect();
+          const x = state.drag.lastX;
+          const y = state.drag.lastY;
+          if (x >= sbr.left - 8 && x <= sbr.right + 16) {
+            const edge = 38;
+            let delta = 0;
+            if (y < sbr.top + edge) {
+              const ratio = Math.min(1, Math.max(0.15, (sbr.top + edge - y) / edge));
+              delta = -Math.round(3 + ratio * 11);
+            } else if (y > sbr.bottom - edge) {
+              const ratio = Math.min(1, Math.max(0.15, (y - (sbr.bottom - edge)) / edge));
+              delta = Math.round(3 + ratio * 11);
+            }
+            if (delta !== 0) {
+              const before = sb.scrollTop;
+              sb.scrollTop = Math.max(0, before + delta);
+              if (sb.scrollTop !== before) {
+                applyDropTargetAt(x, y);
+              }
+            }
+          }
+        }
+        state.drag.autoScrollRaf = requestAnimationFrame(step);
+      };
+      state.drag.autoScrollRaf = requestAnimationFrame(step);
+    }
+
     function clearPointerDragVisuals() {
-      const ghost = document.getElementById(IDS.ghost);
+      stopAutoScrollLoop();
+      const ghost = state.drag.ghostEl || document.getElementById(IDS.ghost);
       if (ghost) ghost.remove();
+      state.drag.ghostEl = null;
+      if (state.drag.sourceEl) {
+        state.drag.sourceEl.classList.remove('agy-sg-dragging-source');
+      }
       document.body.classList.remove('agy-sg-dragging-body');
       if (state.drag.targetEl) {
         state.drag.targetEl.classList.remove('is-drop-hover');
         state.drag.targetEl.classList.remove('is-group-drop-before');
         state.drag.targetEl.classList.remove('agy-sg-ungroup-hover');
       }
-      document.querySelectorAll('.is-drop-hover, .is-group-drop-before, .agy-sg-ungroup-hover').forEach((n) => {
+      document.querySelectorAll('.is-drop-hover, .is-group-drop-before, .agy-sg-ungroup-hover, .agy-sg-dragging-source').forEach((n) => {
         n.classList.remove('is-drop-hover');
         n.classList.remove('is-group-drop-before');
         n.classList.remove('agy-sg-ungroup-hover');
+        n.classList.remove('agy-sg-dragging-source');
       });
     }
 
@@ -1123,6 +1256,8 @@ body.agy-sg-dragging-body {
       state.drag.convId = '';
       state.drag.title = '';
       state.drag.groupId = '';
+      state.drag.sourceEl = null;
+      state.drag.ghostEl = null;
       state.drag.pointerId = null;
       state.drag.targetKind = '';
       state.drag.targetGroupId = '';
@@ -1572,13 +1707,21 @@ body.agy-sg-dragging-body {
           const gid = hdr.getAttribute('data-group-header') || '';
           const grp = state.store.groups.find((g) => g.id === gid);
           if (grp) {
+            const hr = hdr.getBoundingClientRect();
             state.drag.pending = true;
             state.drag.active = false;
             state.drag.kind = 'group';
             state.drag.groupId = gid;
             state.drag.title = grp.name;
+            state.drag.sourceEl = hdr;
             state.drag.startX = e.clientX;
             state.drag.startY = e.clientY;
+            state.drag.lastX = e.clientX;
+            state.drag.lastY = e.clientY;
+            state.drag.grabOffsetX = Math.max(0, Math.min(hr.width, e.clientX - hr.left));
+            state.drag.grabOffsetY = Math.max(0, Math.min(hr.height, e.clientY - hr.top));
+            state.drag.width = Math.max(120, hr.width || 224);
+            state.drag.height = Math.max(26, Math.min(44, hr.height || 28));
             state.drag.pointerId = e.pointerId;
           }
           return;
@@ -1593,14 +1736,22 @@ body.agy-sg-dragging-body {
             const br = btn.getBoundingClientRect();
             if (br.width > 0 && br.width <= 36 && br.height <= 36) return;
           }
+          const rr = hit.row.getBoundingClientRect();
           state.drag.pending = true;
           state.drag.active = false;
           state.drag.kind = 'conv';
           state.drag.convId = hit.convId;
           state.drag.title = hit.title || resolveConvTitle(hit.convId) || hit.convId.slice(0, 8);
           state.drag.groupId = '';
+          state.drag.sourceEl = hit.row;
           state.drag.startX = e.clientX;
           state.drag.startY = e.clientY;
+          state.drag.lastX = e.clientX;
+          state.drag.lastY = e.clientY;
+          state.drag.grabOffsetX = Math.max(0, Math.min(rr.width || 224, e.clientX - rr.left));
+          state.drag.grabOffsetY = Math.max(0, Math.min(rr.height || 32, e.clientY - rr.top));
+          state.drag.width = Math.max(140, Math.min(340, rr.width || 224));
+          state.drag.height = Math.max(28, Math.min(44, rr.height || 32));
           state.drag.pointerId = e.pointerId;
         }
       }, true);
@@ -1609,6 +1760,9 @@ body.agy-sg-dragging-body {
         if (!state.drag.pending && !state.drag.active) return;
         if (state.drag.pointerId !== null && e.pointerId !== state.drag.pointerId) return;
 
+        state.drag.lastX = e.clientX;
+        state.drag.lastY = e.clientY;
+
         if (!state.drag.active) {
           const dx = e.clientX - state.drag.startX;
           const dy = e.clientY - state.drag.startY;
@@ -1616,47 +1770,15 @@ body.agy-sg-dragging-body {
           state.drag.active = true;
           state.drag.pending = false;
           document.body.classList.add('agy-sg-dragging-body');
+          if (state.drag.sourceEl) {
+            state.drag.sourceEl.classList.add('agy-sg-dragging-source');
+          }
           try { window.getSelection && window.getSelection().removeAllRanges(); } catch {}
+          startAutoScrollLoop();
         }
 
-        // Auto-scroll unified sidebar when dragging near top or bottom edges
-        const sb = (state.cachedSidebar && state.cachedSidebar.isConnected) ? state.cachedSidebar : findSidebarScrollContainer();
-        if (sb) {
-          const sbr = sb.getBoundingClientRect();
-          if (e.clientX >= sbr.left - 8 && e.clientX <= sbr.right + 16) {
-            if (e.clientY < sbr.top + 36) sb.scrollTop = Math.max(0, sb.scrollTop - 14);
-            else if (e.clientY > sbr.bottom - 36) sb.scrollTop = sb.scrollTop + 14;
-          }
-        }
-
-        const hit = hitTestPointerDrop(e.clientX, e.clientY, state.drag.kind, state.drag.convId, state.drag.groupId, state.store.assignments);
-
-        if (state.drag.targetEl !== hit.targetEl || state.drag.targetKind !== hit.targetKind) {
-          if (state.drag.targetEl) {
-            state.drag.targetEl.classList.remove('is-drop-hover');
-            state.drag.targetEl.classList.remove('is-group-drop-before');
-            state.drag.targetEl.classList.remove('agy-sg-ungroup-hover');
-          }
-          state.drag.targetEl = hit.targetEl;
-          state.drag.targetKind = hit.targetKind;
-          state.drag.targetGroupId = hit.targetGroupId;
-          if (hit.targetEl) {
-            if (hit.targetKind === 'group') hit.targetEl.classList.add('is-drop-hover');
-            else if (hit.targetKind === 'reorder') hit.targetEl.classList.add('is-group-drop-before');
-            else if (hit.targetKind === 'ungroup') hit.targetEl.classList.add('agy-sg-ungroup-hover');
-          }
-        }
-
-        let badge = '';
-        if (hit.targetKind === 'group') {
-          const grp = state.store.groups.find((g) => g.id === hit.targetGroupId);
-          badge = grp ? `→ ${grp.name}` : '';
-        } else if (hit.targetKind === 'ungroup') {
-          badge = '移出分区';
-        } else if (hit.targetKind === 'reorder') {
-          badge = '调整顺序';
-        }
-        updateGhost(e.clientX, e.clientY, state.drag.title, badge);
+        e.preventDefault();
+        applyDropTargetAt(e.clientX, e.clientY);
       }, true);
 
       const finishPointerDrag = () => {
