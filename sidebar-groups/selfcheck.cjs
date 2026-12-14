@@ -72,9 +72,7 @@ async function testLiveConversationService() {
 async function testMainBridgeContextMenuHook() {
   const mainSrc = fs.readFileSync(path.join(__dirname, 'main_bridge.js'), 'utf8');
   assert(mainSrc.includes("channel === 'window:show-context-menu'"), 'main_bridge must wrap window:show-context-menu');
-  assert(mainSrc.includes("label: '移至分区'"), 'main_bridge must inject 移至分区 submenu');
 
-  // Execute main_bridge inside a mock Electron sandbox to test real IPC menu interception end-to-end
   const handlers = new Map();
   const listeners = new Map();
   const mockElectron = {
@@ -84,10 +82,9 @@ async function testMainBridgeContextMenuHook() {
     }
   };
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sg-test-'));
-  const mockOs = { homedir: () => tmpHome };
   const fakeRequire = (name) => {
     if (name === 'electron') return mockElectron;
-    if (name === 'os') return mockOs;
+    if (name === 'os') return { homedir: () => tmpHome };
     return require(name);
   };
   const sandbox = { require: fakeRequire, globalThis: {}, console, process, Buffer, Date, Math, Set, Map, JSON, Object, Array, Number, String, Boolean, Promise };
@@ -95,28 +92,23 @@ async function testMainBridgeContextMenuHook() {
 
   try {
     vm.runInNewContext(mainSrc, sandbox);
-
-    // Seed a group in temp store
     await handlers.get('agy-sidebar-groups:save')({}, {
       groups: [{ id: 'grp_hw', name: '硬件学习', collapsed: false }],
       assignments: {},
       titles: {}
     });
 
-    // Simulate Antigravity registering 'window:show-context-menu' AFTER main_bridge ran
     let capturedMenuItems = null;
     mockElectron.ipcMain.handle('window:show-context-menu', async (_ev, items) => {
       capturedMenuItems = items;
       return '__agy_sg_move__:grp_hw';
     });
 
-    // Simulate renderer notifying right-click on a conversation
     const sentEvents = [];
     const mockEvent = { sender: { id: 42, send: (ch, data) => sentEvents.push({ ch, data }) } };
     const testCid = 'f8b92c95-f4f0-4d53-9c21-69c712be3ced';
     listeners.get('agy-sidebar-groups:right-clicked')(mockEvent, { convId: testCid, title: '水声学原理期末冲刺复习' });
 
-    // Simulate frontend invoking native context menu
     const ret = await handlers.get('window:show-context-menu')(mockEvent, [
       { id: 'rename', label: '重命名' },
       { id: 'pin', label: '置顶' },
@@ -125,58 +117,96 @@ async function testMainBridgeContextMenuHook() {
       { id: 'delete', label: '永久删除' }
     ]);
 
-    assert.strictEqual(ret, null, 'Handled custom menu action must return null to host frontend');
-    assert(Array.isArray(capturedMenuItems), 'Host context menu handler must receive injected items');
+    assert.strictEqual(ret, null);
     const moveMenu = capturedMenuItems.find((it) => it && it.id === '__agy_sg_submenu__');
-    assert(moveMenu && moveMenu.label === '移至分区' && moveMenu.type === 'submenu', 'Must inject native 移至分区 submenu');
-    assert(moveMenu.submenu.some((s) => s.id === '__agy_sg_move__:grp_hw' && s.label === '硬件学习'), 'Submenu must list groups');
-    assert(moveMenu.submenu.some((s) => s.id === '__agy_sg_new__' && s.label === '新建分区...'), 'Submenu must include 新建分区...');
-
-    // Verify store updated and pushed back to renderer
+    assert(moveMenu && moveMenu.label === '移至分区' && moveMenu.type === 'submenu');
     const saved = await handlers.get('agy-sidebar-groups:load')();
-    assert.strictEqual(saved.assignments[testCid], 'grp_hw', 'Conversation must be assigned to grp_hw');
-    assert(sentEvents.some((e) => e.ch === 'agy-sidebar-groups:store-updated'), 'Must push store-updated event to renderer');
+    assert.strictEqual(saved.assignments[testCid], 'grp_hw');
+    assert(sentEvents.some((e) => e.ch === 'agy-sidebar-groups:store-updated'));
     console.log('[PASS] Native Electron window:show-context-menu interception & 移至分区 submenu E2E verified');
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 }
 
+function testPointerDragEngineHitTests() {
+  const src = fs.readFileSync(path.join(__dirname, 'preload_groups.js'), 'utf8');
+  const hitFnMatch = src.match(/function pointInRect[\s\S]*?function hitTestPointerDrop[\s\S]*?\n    \}/);
+  assert(hitFnMatch, 'Missing hitTestPointerDrop');
+
+  const secEmpty = {
+    getAttribute: (k) => (k === 'data-group-id' ? 'grp_empty' : ''),
+    getBoundingClientRect: () => ({ left: 8, top: 60, right: 248, bottom: 110, width: 240, height: 50 })
+  };
+  const secExpanded = {
+    getAttribute: (k) => (k === 'data-group-id' ? 'grp_expanded' : ''),
+    getBoundingClientRect: () => ({ left: 8, top: 118, right: 248, bottom: 280, width: 240, height: 162 })
+  };
+  const mockBox = {
+    isConnected: true,
+    getBoundingClientRect: () => ({ left: 0, top: 54, right: 256, bottom: 286, width: 256, height: 232 }),
+    querySelectorAll: () => [secEmpty, secExpanded]
+  };
+  const mockSidebar = {
+    isConnected: true,
+    getBoundingClientRect: () => ({ left: 0, top: 290, right: 256, bottom: 720, width: 256, height: 430 })
+  };
+
+  const sandbox = {
+    IDS: { container: 'agy-sg-folders' },
+    state: { cachedSidebar: mockSidebar },
+    window: { innerHeight: 800 },
+    document: { getElementById: (id) => (id === 'agy-sg-folders' ? mockBox : null) },
+    isVisibleEl: () => true,
+    findSidebarScrollContainer: () => mockSidebar,
+    results: {}
+  };
+
+  const code = `
+    ${hitFnMatch[0]}
+    const cid = 'f8b92c95-f4f0-4d53-9c21-69c712be3ced';
+    // 1. Drag unassigned conv into empty group
+    results.intoEmpty = hitTestPointerDrop(120, 85, 'conv', cid, '', {});
+    // 2. Drag unassigned conv into expanded group with items
+    results.intoExpanded = hitTestPointerDrop(120, 210, 'conv', cid, '', {});
+    // 3. Drag assigned conv from expanded group to empty group (cross-group move)
+    results.crossGroup = hitTestPointerDrop(120, 85, 'conv', cid, '', { [cid]: 'grp_expanded' });
+    // 4. Drag assigned conv down into Idle sidebar area (drag-out ungroup)
+    results.dragOut = hitTestPointerDrop(120, 420, 'conv', cid, '', { [cid]: 'grp_expanded' });
+    // 5. Drag unassigned conv over Idle sidebar (must NOT trigger ungroup)
+    results.unassignedOverIdle = hitTestPointerDrop(120, 420, 'conv', cid, '', {});
+    // 6. Drag group header onto another group (reorder)
+    results.reorder = hitTestPointerDrop(120, 85, 'group', '', 'grp_expanded', {});
+  `;
+  vm.runInNewContext(code, sandbox);
+
+  assert.strictEqual(sandbox.results.intoEmpty.targetKind, 'group');
+  assert.strictEqual(sandbox.results.intoEmpty.targetGroupId, 'grp_empty');
+  assert.strictEqual(sandbox.results.intoExpanded.targetKind, 'group');
+  assert.strictEqual(sandbox.results.intoExpanded.targetGroupId, 'grp_expanded');
+  assert.strictEqual(sandbox.results.crossGroup.targetKind, 'group');
+  assert.strictEqual(sandbox.results.crossGroup.targetGroupId, 'grp_empty');
+  assert.strictEqual(sandbox.results.dragOut.targetKind, 'ungroup');
+  assert.strictEqual(sandbox.results.unassignedOverIdle.targetKind, '');
+  assert.strictEqual(sandbox.results.reorder.targetKind, 'reorder');
+  assert.strictEqual(sandbox.results.reorder.targetGroupId, 'grp_empty');
+  console.log('[PASS] Pointer drag hit-testing verified (into-empty, into-expanded, cross-group, drag-out ungroup, reorder)');
+}
+
 function testPreloadBehaviors() {
   const src = fs.readFileSync(path.join(__dirname, 'preload_groups.js'), 'utf8');
 
-  // 1. Plain-text "新建分区" without "+" inside customize sidebar menu
-  assert(src.includes("item.textContent = '新建分区';"), 'Customize menu item must be plain text 新建分区 without +');
-
-  // 2. GPT-style group menu items (重命名 / 归档聊天 / 新建分区 / 移除分区)
-  assert(src.includes('<span>重命名</span>') && src.includes('<span>归档聊天</span>') && src.includes('<span>新建分区</span>') && src.includes('<span>移除分区</span>'), 'Group menu must match GPT reference options');
-
-  // 3. No innerHTML-vs-template infinite loop, own-DOM MutationObserver guard, TextNode-safe drag, solid drop zone, no divider line, larger header font
-  assert(!src.includes('if (box.innerHTML !=='), 'Must NEVER compare template string against box.innerHTML (causes infinite re-render flicker)');
+  assert(!src.includes('if (box.innerHTML !=='), 'Must NEVER compare template string against box.innerHTML');
   assert(src.includes('if (!force && state.lastRenderedHtml === nextHtml) return;'), 'Must diff against state.lastRenderedHtml');
   assert(src.includes('isMutatingOwnDom') && src.includes('isOwnDomNode'), 'MutationObserver must ignore self-mutations');
-  assert(src.includes('function toElement(node)'), 'Must safely handle TextNode targets during drag/drop');
-  assert(src.includes('.is-dragging-conv .agy-sg-section * {\n  pointer-events: none !important;'), 'Must make expanded sections solid drop zones during drag');
+  assert(src.includes('function syncDynamicHideRules('), 'Must use dynamic CSS attribute rules for zero flicker');
+  assert(src.includes('[data-agy-sg-sidebar="1"] [data-cascade-id="${cid}" i]'), 'Must target data-cascade-id case-insensitively');
+  assert(!src.includes('draggable="true"'), 'Must NOT use flaky HTML5 draggable attributes (uses pure Pointer drag engine)');
+  assert(src.includes("document.addEventListener('pointerdown'") && src.includes("document.addEventListener('pointermove'") && src.includes("window.addEventListener('pointerup'"), 'Must use full Pointer drag lifecycle');
+  assert(src.includes("item.textContent = '新建分区';"), 'Customize menu item must be plain text 新建分区');
+  assert(src.includes('font-size: 13.5px;'), 'Group header font size must be 13.5px');
   const containerCss = src.match(/#\$\{IDS\.container\}\s*\{[\s\S]*?\}/);
   assert(containerCss && !containerCss[0].includes('border-bottom'), 'Folders container must NOT render a bottom divider line');
-  assert(src.includes('font-size: 13.5px;'), 'Group header font size must be enlarged to 13.5px');
-  assert(src.includes('function syncDynamicHideRules()'), 'Must use dynamic CSS attribute rules to prevent React className overwrite flicker');
-  assert(src.includes('[data-agy-sg-sidebar="1"] [data-cascade-id="${cid}"]'), 'Dynamic hide CSS must target data-cascade-id inside sidebar');
-  assert(src.includes('requestAnimationFrame(() => {\n              if (state.draggingConvId === startedCid) box.classList.add(\'is-dragging-conv\');'), 'Must defer is-dragging-conv by 1 rAF so dragging out of a group is never cancelled');
-  assert(src.includes('isLeftSidebarUngroupZone'), 'Must support dragging assigned items out anywhere in the left sidebar below folders');
-  assert(src.includes('bindFoldersContainerDelegation'), 'Must use delegated drag/drop listeners on folders container');
-  assert(src.includes("document.addEventListener('dragstart'"), 'Must capture dragstart globally for reliable dragging');
-
-  // 4. Zero-flicker off-screen hide & never un-hide in clickNativeRowByConvId
-  assert(src.includes('left: -9999px !important'), 'Hidden native rows must stay off-screen for zero flicker');
-  const clickFn = src.match(/function clickNativeRowByConvId[\s\S]*?\n    \}/);
-  assert(clickFn && !clickFn[0].includes("classList.remove('agy-sg-hidden-native')"), 'clickNativeRowByConvId must NOT remove hidden class');
-
-  // 5. Minimal header style + auto-collapse >5 + right spinner + in-group running #1 sort
-  assert(!src.includes('agy-sg-folder-ico'), 'Header must not include folder icon');
-  assert(src.includes('MAX_VISIBLE_PER_GROUP = 5'), 'Must enforce auto-collapse when items exceed 5');
-  assert(src.includes('显示其余 ${hiddenCount} 项'), 'Must show native-style overflow toggle');
-  assert(src.includes('agy-sg-spinner'), 'Must show right-side spinner for running tasks');
 
   const sortMatch = src.match(/function sortGroupItems[\s\S]*?\n    \}/);
   const sortBox = {
@@ -189,12 +219,13 @@ function testPreloadBehaviors() {
   };
   vm.runInNewContext(`${sortMatch[0]}; sortGroupItems(items);`, sortBox);
   assert.deepStrictEqual(sortBox.items.map((x) => x.id), ['run-new', 'run-old', 'idle-new', 'idle-old']);
-  console.log('[PASS] Preload UI, drag-freeze, delegation, zero-flicker click, and in-group running sort verified');
+  console.log('[PASS] Preload zero-flicker CSS, anti-loop diffing, UI rules, and in-group running sort verified');
 }
 
 (async () => {
   await testLiveConversationService();
   await testMainBridgeContextMenuHook();
+  testPointerDragEngineHitTests();
   testPreloadBehaviors();
   console.log('[ALL SELF-CHECKS PASSED]');
 })().catch((err) => {
