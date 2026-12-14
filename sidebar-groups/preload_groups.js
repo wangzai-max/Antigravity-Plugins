@@ -17,13 +17,16 @@
 
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const URL_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+    const ROW_SELECTOR = '[data-cascade-id], [data-conversation-id], a[href*="/c/"]';
+    const REL_TIME_RE = /^(\d+\s*[smhdw]|刚刚|刚才|刚刚更新|\d+\s*(秒|分钟|小时|天|周|个月)前?|\d+mo)$/i;
 
     const state = {
       store: { version: 2, groups: [], assignments: {}, titles: {} },
-      meta: { conversations: {}, titleToId: {} },
+      meta: { conversations: {} },
       domMeta: {},
       draggingConvId: '',
       draggingTitle: '',
+      draggingGroupId: '',
       lastRightClicked: null,
       rightClickAt: 0
     };
@@ -59,7 +62,13 @@
       const p = (window.location && window.location.pathname) || '';
       const h = (window.location && window.location.hash) || '';
       const m = `${p} ${h}`.match(URL_UUID_RE);
-      return m ? m[1].toLowerCase() : '';
+      if (m) return m[1].toLowerCase();
+      const view = document.querySelector('[data-testid="conversation-view"][data-cascade-id]');
+      if (view) {
+        const attr = (view.getAttribute('data-cascade-id') || '').trim().toLowerCase();
+        if (UUID_RE.test(attr)) return attr;
+      }
+      return '';
     }
 
     function injectStyles() {
@@ -72,7 +81,7 @@
   flex-direction: column;
   gap: 2px;
   padding: 4px 8px 6px;
-  max-height: 42vh;
+  max-height: 44vh;
   overflow-y: auto;
   flex-shrink: 0;
   position: relative;
@@ -95,6 +104,9 @@
   background: rgba(69, 117, 180, 0.18);
   outline: 1px solid rgba(69, 117, 180, 0.72);
 }
+.agy-sg-section.is-group-drop-before {
+  box-shadow: inset 0 2px 0 0 #4575B4;
+}
 .agy-sg-header {
   display: flex;
   align-items: center;
@@ -102,7 +114,7 @@
   gap: 6px;
   height: 28px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: 7px;
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
@@ -134,18 +146,44 @@
   width: 13px;
   height: 13px;
   flex-shrink: 0;
-  opacity: 0.8;
+  opacity: 0.82;
 }
 .agy-sg-header-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.agy-sg-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
 .agy-sg-header-cnt {
   font-size: 11px;
   opacity: 0.55;
   font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
+}
+.agy-sg-header-more {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1;
+}
+.agy-sg-header:hover .agy-sg-header-more {
+  display: inline-flex;
+}
+.agy-sg-header-more:hover {
+  background: color-mix(in srgb, var(--foreground, #fff) 12%, transparent);
 }
 .agy-sg-list {
   display: flex;
@@ -161,9 +199,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 30px;
+  height: 32px;
   padding: 0 8px;
-  border-radius: 7px;
+  border-radius: 8px;
   font-family: inherit;
   font-size: 13px;
   line-height: 1.3;
@@ -210,13 +248,17 @@
   font-variant-numeric: tabular-nums;
 }
 .agy-sg-empty-hint {
-  padding: 4px 8px;
+  padding: 5px 8px;
   font-size: 11.5px;
   color: var(--muted-foreground, #71717a);
   opacity: 0.72;
 }
 .agy-sg-hidden-native {
   display: none !important;
+}
+.agy-sg-ungroup-hover {
+  outline: 1px dashed rgba(156, 163, 175, 0.55);
+  outline-offset: -2px;
 }
 .agy-sg-running-tag {
   display: inline-flex;
@@ -264,8 +306,8 @@
 #${IDS.menu} {
   position: fixed;
   z-index: 2147483640;
-  min-width: 172px;
-  max-width: 240px;
+  min-width: 176px;
+  max-width: 244px;
   padding: 5px;
   border-radius: 10px;
   background: var(--popover, #1e1f23);
@@ -415,12 +457,18 @@
       setTimeout(() => { input.focus(); input.select(); }, 20);
     }
 
-    function createGroupFlow(assignConvId) {
+    function createGroupFlow(assignConvId, explicitTitle) {
       openNameDialog('新建分组', '', (name) => {
         const id = 'grp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
         state.store.groups.push({ id, name, collapsed: false });
         if (assignConvId && UUID_RE.test(assignConvId)) {
-          state.store.assignments[assignConvId.toLowerCase()] = id;
+          const cid = assignConvId.toLowerCase();
+          state.store.assignments[cid] = id;
+          const t = String(explicitTitle || resolveConvTitle(cid) || '').trim();
+          if (t) {
+            if (!state.store.titles) state.store.titles = {};
+            state.store.titles[cid] = t;
+          }
         }
         persistStore();
       });
@@ -441,19 +489,30 @@
       persistStore();
     }
 
+    function reorderGroup(srcGroupId, targetGroupId) {
+      if (!srcGroupId || !targetGroupId || srcGroupId === targetGroupId) return;
+      const list = state.store.groups;
+      const fromIdx = list.findIndex((g) => g.id === srcGroupId);
+      const toIdx = list.findIndex((g) => g.id === targetGroupId);
+      if (fromIdx < 0 || toIdx < 0) return;
+      const [moved] = list.splice(fromIdx, 1);
+      list.splice(toIdx, 0, moved);
+      persistStore();
+    }
+
+    function resolveConvTitle(cid) {
+      const ls = state.meta && state.meta.conversations && state.meta.conversations[cid];
+      const dm = state.domMeta[cid];
+      const sv = state.store && state.store.titles && state.store.titles[cid];
+      return (ls && ls.title) || (dm && dm.title) || sv || '';
+    }
+
     function assignConversation(convId, groupId, explicitTitle) {
       const cid = String(convId || '').trim().toLowerCase();
       if (!UUID_RE.test(cid)) return;
       if (!state.store.titles || typeof state.store.titles !== 'object') state.store.titles = {};
-      const resolvedTitle = String(
-        explicitTitle ||
-        (state.domMeta[cid] && state.domMeta[cid].title) ||
-        (state.meta && state.meta.conversations && state.meta.conversations[cid] && state.meta.conversations[cid].title) ||
-        ''
-      ).trim();
-      if (resolvedTitle) {
-        state.store.titles[cid] = resolvedTitle;
-      }
+      const t = String(explicitTitle || resolveConvTitle(cid) || '').trim();
+      if (t) state.store.titles[cid] = t;
       if (!groupId) {
         delete state.store.assignments[cid];
       } else {
@@ -465,8 +524,7 @@
     function navigateToConversation(convId) {
       const cid = String(convId || '').trim().toLowerCase();
       if (!UUID_RE.test(cid)) return;
-      // Prefer clicking the native sidebar anchor/element so SPA router transitions seamlessly
-      const nativeEl = document.querySelector(`a[href*="/c/${cid}"], [data-agy-sg-native-id="${cid}"]`);
+      const nativeEl = document.querySelector(`[data-agy-sg-native-id="${cid}"]`) || document.querySelector(`a[href*="/c/${cid}"]`);
       if (nativeEl) {
         const wasHidden = nativeEl.classList.contains('agy-sg-hidden-native');
         if (wasHidden) nativeEl.classList.remove('agy-sg-hidden-native');
@@ -474,7 +532,6 @@
         if (wasHidden) setTimeout(() => renderAll(), 40);
         return;
       }
-      // Fallback: push SPA path
       try {
         window.history.pushState({}, '', `/c/${cid}`);
         window.dispatchEvent(new PopStateEvent('popstate'));
@@ -482,8 +539,6 @@
         window.location.href = `/c/${cid}`;
       }
     }
-
-    const ROW_SELECTOR = '[data-cascade-id], [data-conversation-id], a[href*="/c/"]';
 
     function extractUuidFromEl(el) {
       if (!el) return '';
@@ -493,6 +548,26 @@
       const m = href.match(URL_UUID_RE);
       if (m) return m[1].toLowerCase();
       return '';
+    }
+
+    function extractTitleAndTimeFromRow(row) {
+      if (!row) return { title: '', time: '' };
+      const parts = [];
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const pe = node.parentElement;
+        if (pe && pe.closest('.agy-sg-running-tag')) continue;
+        const t = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
+        if (t) parts.push(t);
+      }
+      let time = '';
+      const titleParts = [];
+      for (const p of parts) {
+        if (!time && REL_TIME_RE.test(p)) time = p;
+        else titleParts.push(p);
+      }
+      return { title: titleParts[0] || '', time };
     }
 
     function findSidebarScrollContainer() {
@@ -523,7 +598,6 @@
       return candidates[0] || null;
     }
 
-    // Strictly collect unique, outermost native conversation rows in the sidebar with verified UUIDs
     function getNativeSidebarRows(sidebar) {
       if (!sidebar) return [];
       const raw = Array.from(sidebar.querySelectorAll(ROW_SELECTOR)).filter((el) => !el.closest(`#${IDS.container}`));
@@ -532,23 +606,50 @@
       for (const el of raw) {
         const convId = extractUuidFromEl(el);
         if (!convId) continue;
-        // Skip hidden-unrelated or non-sidebar wide views (e.g. main chat pane)
         const r = el.getBoundingClientRect();
         if (r.width > 440 || r.height > 110) continue;
 
-        // If an ancestor in the sidebar already carries the same convId, keep the outermost one
         let row = el;
         if (row.parentElement && row.parentElement.tagName === 'LI' && sidebar.contains(row.parentElement)) {
           row = row.parentElement;
         }
         const existing = byConvId.get(convId);
-        if (!existing) {
-          byConvId.set(convId, { row, convId });
-        } else if (row.contains(existing.row)) {
+        if (!existing || row.contains(existing.row)) {
           byConvId.set(convId, { row, convId });
         }
       }
       return Array.from(byConvId.values());
+    }
+
+    // Allow dragging an assigned conversation back into the native Idle area to ungroup it
+    function bindNativeDropToUngroup(sidebarScroll) {
+      if (!sidebarScroll || sidebarScroll.dataset.agySgDropBound) return;
+      sidebarScroll.dataset.agySgDropBound = '1';
+      const onOver = (e) => {
+        if (!state.draggingConvId) return;
+        if (!state.store.assignments[state.draggingConvId]) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        sidebarScroll.classList.add('agy-sg-ungroup-hover');
+      };
+      sidebarScroll.addEventListener('dragenter', onOver);
+      sidebarScroll.addEventListener('dragover', onOver);
+      sidebarScroll.addEventListener('dragleave', (e) => {
+        if (!sidebarScroll.contains(e.relatedTarget)) {
+          sidebarScroll.classList.remove('agy-sg-ungroup-hover');
+        }
+      });
+      sidebarScroll.addEventListener('drop', (e) => {
+        sidebarScroll.classList.remove('agy-sg-ungroup-hover');
+        const cid = state.draggingConvId ||
+          (e.dataTransfer && (e.dataTransfer.getData('text/agy-conv-id') || e.dataTransfer.getData('text/plain'))) || '';
+        const clean = String(cid).trim().toLowerCase();
+        if (clean && UUID_RE.test(clean) && state.store.assignments[clean]) {
+          e.preventDefault();
+          e.stopPropagation();
+          assignConversation(clean, '');
+        }
+      });
     }
 
     function ensureFoldersContainer(sidebarScroll) {
@@ -557,7 +658,6 @@
         box = document.createElement('div');
         box.id = IDS.container;
       }
-      // Mount OUTSIDE and directly ABOVE the native scroll container so sticky headers / virtualized items NEVER overlap it
       const parent = sidebarScroll && sidebarScroll.parentElement;
       if (parent) {
         if (box.nextElementSibling !== sidebarScroll) {
@@ -569,34 +669,8 @@
       return box;
     }
 
-    const REL_TIME_RE = /^(\d+\s*[smhdw]|刚刚|刚才|刚刚更新|\d+\s*(秒|分钟|小时|天|周|个月)前?|\d+mo)$/i;
-
-    function extractTitleAndTimeFromRow(row) {
-      if (!row) return { title: '', time: '' };
-      const parts = [];
-      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) {
-        const pe = node.parentElement;
-        if (pe && pe.closest('.agy-sg-running-tag')) continue;
-        const t = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
-        if (t) parts.push(t);
-      }
-      let time = '';
-      const titleParts = [];
-      for (const p of parts) {
-        if (!time && REL_TIME_RE.test(p)) {
-          time = p;
-        } else {
-          titleParts.push(p);
-        }
-      }
-      const title = titleParts[0] || '';
-      return { title, time };
-    }
-
-    function renderFolders(sidebar) {
-      const box = ensureFoldersContainer(sidebar);
+    function renderFolders(sidebarScroll) {
+      const box = ensureFoldersContainer(sidebarScroll);
       if (!box) return;
 
       if (state.store.groups.length === 0) {
@@ -608,17 +682,15 @@
 
       const activeConvId = getActiveConvId();
       const convMap = (state.meta && state.meta.conversations) || {};
-      const savedTitles = (state.store && state.store.titles) || {};
 
-      // Group assigned conversations by groupId, sorted by updatedMs desc
       const byGroup = new Map(state.store.groups.map((g) => [g.id, []]));
       for (const [cid, gid] of Object.entries(state.store.assignments)) {
         if (!byGroup.has(gid)) continue;
         const lsInfo = convMap[cid] || {};
         if (lsInfo.archived) continue;
         const domInfo = state.domMeta[cid] || {};
-        const title = domInfo.title || lsInfo.title || savedTitles[cid] || `对话 ${cid.slice(0, 8)}`;
-        const timeStr = domInfo.time || fmtRelativeTime(lsInfo.updatedMs);
+        const title = resolveConvTitle(cid) || `对话 ${cid.slice(0, 8)}`;
+        const timeStr = fmtRelativeTime(lsInfo.updatedMs) || domInfo.time || '';
         byGroup.get(gid).push({
           id: cid,
           title,
@@ -650,13 +722,16 @@
 
         return `
           <div class="agy-sg-section ${g.collapsed ? 'is-collapsed' : ''}" data-group-id="${escapeHtml(g.id)}">
-            <div class="agy-sg-header" data-group-header="${escapeHtml(g.id)}" title="点击折叠/展开 · 拖动对话到此移入 · 右键管理">
+            <div class="agy-sg-header" data-group-header="${escapeHtml(g.id)}" draggable="true" title="点击折叠/展开 · 拖动可调整分组顺序 · 右键管理">
               <div class="agy-sg-header-left">
                 <svg class="agy-sg-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
                 <svg class="agy-sg-folder-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.4 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7z"/></svg>
                 <span class="agy-sg-header-name">${escapeHtml(g.name)}</span>
               </div>
-              <span class="agy-sg-header-cnt">${items.length}</span>
+              <div class="agy-sg-header-right">
+                <button type="button" class="agy-sg-header-more" data-group-more="${escapeHtml(g.id)}" title="管理分组">⋯</button>
+                <span class="agy-sg-header-cnt">${items.length}</span>
+              </div>
             </div>
             <div class="agy-sg-list">${itemsHtml}</div>
           </div>
@@ -674,21 +749,37 @@
         const gid = sec.getAttribute('data-group-id');
         const group = state.store.groups.find((g) => g.id === gid);
 
-        const onDragEnterOrOver = (e) => {
+        const onDragOver = (e) => {
+          if (state.draggingGroupId && state.draggingGroupId !== gid) {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+            sec.classList.add('is-group-drop-before');
+            return;
+          }
           if (!state.draggingConvId && !(e.dataTransfer && e.dataTransfer.types && e.dataTransfer.types.length > 0)) return;
           e.preventDefault();
           if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
           sec.classList.add('is-drop-hover');
         };
-        sec.addEventListener('dragenter', onDragEnterOrOver);
-        sec.addEventListener('dragover', onDragEnterOrOver);
+        sec.addEventListener('dragenter', onDragOver);
+        sec.addEventListener('dragover', onDragOver);
         sec.addEventListener('dragleave', (e) => {
-          if (!sec.contains(e.relatedTarget)) sec.classList.remove('is-drop-hover');
+          if (!sec.contains(e.relatedTarget)) {
+            sec.classList.remove('is-drop-hover');
+            sec.classList.remove('is-group-drop-before');
+          }
         });
         sec.addEventListener('drop', (e) => {
           e.preventDefault();
           e.stopPropagation();
           sec.classList.remove('is-drop-hover');
+          sec.classList.remove('is-group-drop-before');
+          if (state.draggingGroupId) {
+            const srcGid = state.draggingGroupId;
+            state.draggingGroupId = '';
+            reorderGroup(srcGid, gid);
+            return;
+          }
           const cid = state.draggingConvId ||
             (e.dataTransfer && (e.dataTransfer.getData('text/agy-conv-id') || e.dataTransfer.getData('text/plain'))) || '';
           const clean = String(cid).trim().toLowerCase();
@@ -698,14 +789,36 @@
         const hdr = sec.querySelector('[data-group-header]');
         if (hdr && group) {
           hdr.addEventListener('click', (e) => {
+            if (e.target.closest('[data-group-more]')) return;
             e.stopPropagation();
             group.collapsed = !group.collapsed;
             persistStore();
+          });
+          hdr.addEventListener('dragstart', (e) => {
+            state.draggingGroupId = gid;
+            state.draggingConvId = '';
+            if (e.dataTransfer) {
+              e.dataTransfer.setData('text/agy-group-id', gid);
+              e.dataTransfer.effectAllowed = 'move';
+            }
+          });
+          hdr.addEventListener('dragend', () => {
+            state.draggingGroupId = '';
+            document.querySelectorAll('.is-group-drop-before').forEach((n) => n.classList.remove('is-group-drop-before'));
           });
           hdr.addEventListener('contextmenu', (e) => {
             e.preventDefault();
             e.stopPropagation();
             openGroupManageMenu(e.clientX, e.clientY, group);
+          });
+        }
+
+        const moreBtn = sec.querySelector('[data-group-more]');
+        if (moreBtn && group) {
+          moreBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const r = moreBtn.getBoundingClientRect();
+            openGroupManageMenu(r.right + 4, r.bottom + 2, group);
           });
         }
       });
@@ -717,7 +830,10 @@
           navigateToConversation(cid);
         });
         item.addEventListener('dragstart', (e) => {
+          e.stopPropagation();
+          state.draggingGroupId = '';
           state.draggingConvId = cid;
+          state.draggingTitle = (item.querySelector('.agy-sg-item-title')?.textContent || '').trim();
           if (e.dataTransfer) {
             e.dataTransfer.setData('text/plain', cid);
             e.dataTransfer.setData('text/agy-conv-id', cid);
@@ -726,7 +842,11 @@
         });
         item.addEventListener('dragend', () => {
           state.draggingConvId = '';
-          document.querySelectorAll('.is-drop-hover').forEach((n) => n.classList.remove('is-drop-hover'));
+          state.draggingTitle = '';
+          document.querySelectorAll('.is-drop-hover, .agy-sg-ungroup-hover').forEach((n) => {
+            n.classList.remove('is-drop-hover');
+            n.classList.remove('agy-sg-ungroup-hover');
+          });
         });
         item.addEventListener('contextmenu', (e) => {
           e.preventDefault();
@@ -737,17 +857,16 @@
       });
     }
 
-    function syncNativeRows(sidebar) {
+    function syncNativeRows(sidebarScroll) {
       const groupById = new Map(state.store.groups.map((g) => [g.id, g]));
       const convMap = (state.meta && state.meta.conversations) || {};
-      const rows = getNativeSidebarRows(sidebar);
+      const rows = getNativeSidebarRows(sidebarScroll);
       let titlesDirty = false;
       if (!state.store.titles || typeof state.store.titles !== 'object') state.store.titles = {};
 
       for (const { row, convId } of rows) {
         row.setAttribute('data-agy-sg-native-id', convId);
 
-        // Harvest real visible title and relative time straight from the native sidebar row
         const harvested = extractTitleAndTimeFromRow(row);
         if (harvested.title) {
           state.domMeta[convId] = harvested;
@@ -761,8 +880,9 @@
           row.dataset.agySgBound = '1';
           row.setAttribute('draggable', 'true');
           row.addEventListener('dragstart', (e) => {
+            state.draggingGroupId = '';
             state.draggingConvId = convId;
-            state.draggingTitle = (state.domMeta[convId] && state.domMeta[convId].title) || extractTitleAndTimeFromRow(row).title || '';
+            state.draggingTitle = resolveConvTitle(convId) || extractTitleAndTimeFromRow(row).title || '';
             if (e.dataTransfer) {
               e.dataTransfer.setData('text/plain', convId);
               e.dataTransfer.setData('text/agy-conv-id', convId);
@@ -772,10 +892,13 @@
           row.addEventListener('dragend', () => {
             state.draggingConvId = '';
             state.draggingTitle = '';
-            document.querySelectorAll('.is-drop-hover').forEach((n) => n.classList.remove('is-drop-hover'));
+            document.querySelectorAll('.is-drop-hover, .agy-sg-ungroup-hover').forEach((n) => {
+              n.classList.remove('is-drop-hover');
+              n.classList.remove('agy-sg-ungroup-hover');
+            });
           });
           row.addEventListener('contextmenu', (e) => {
-            const title = (state.domMeta[convId] && state.domMeta[convId].title) || extractTitleAndTimeFromRow(row).title || '';
+            const title = resolveConvTitle(convId) || extractTitleAndTimeFromRow(row).title || '';
             state.lastRightClicked = { convId, title, x: e.clientX, y: e.clientY };
             state.rightClickAt = Date.now();
             setTimeout(() => tryInjectIntoNativeMenus(), 50);
@@ -783,7 +906,6 @@
           });
         }
 
-        // Remove any stale badges first to guarantee zero duplication / overlap
         const existingBadges = Array.from(row.querySelectorAll('.agy-sg-running-tag'));
         const gid = state.store.assignments[convId];
         const grp = gid ? groupById.get(gid) : null;
@@ -797,27 +919,23 @@
         }
 
         if (isRunning) {
-          // Keep running task visible in native status area AND cleanly show its group tag
           row.classList.remove('agy-sg-hidden-native');
-          if (existingBadges.length > 1) {
-            existingBadges.slice(1).forEach((b) => b.remove());
-          }
+          if (existingBadges.length > 1) existingBadges.slice(1).forEach((b) => b.remove());
           let badge = existingBadges[0];
           if (!badge) {
             badge = document.createElement('span');
             badge.className = 'agy-sg-running-tag';
-            // Append into the primary flex row container so it sits cleanly at the right edge
             const flexHost = (window.getComputedStyle(row).display.includes('flex') ? row : row.querySelector('a, button, div')) || row;
             flexHost.appendChild(badge);
           }
           if (badge.textContent !== grp.name) badge.textContent = grp.name;
           badge.title = `分组：${grp.name}`;
         } else {
-          // Idle conversation assigned to a group -> shown inside its group folder, hidden from Idle list
           existingBadges.forEach((b) => b.remove());
           row.classList.add('agy-sg-hidden-native');
         }
       }
+
       if (titlesDirty) {
         ipcRenderer.invoke('agy-sidebar-groups:save', state.store).catch(() => {});
       }
@@ -828,7 +946,7 @@
       const menu = document.createElement('div');
       menu.id = IDS.menu;
       menu.style.left = Math.min(x, window.innerWidth - 200) + 'px';
-      menu.style.top = Math.min(y, window.innerHeight - 150) + 'px';
+      menu.style.top = Math.min(y, window.innerHeight - 160) + 'px';
       menu.innerHTML = `
         <div class="agy-sg-m-title">分组：${escapeHtml(group.name)}</div>
         <div class="agy-sg-m-item" data-act="rename"><span>重命名分组</span></div>
@@ -837,7 +955,7 @@
         <div class="agy-sg-m-item is-danger" data-act="delete"><span>删除分组</span></div>
       `;
       menu.querySelector('[data-act="rename"]').addEventListener('click', () => { closeFloatingMenu(); renameGroupFlow(group); });
-      menu.querySelector('[data-act="new"]').addEventListener('click', () => { closeFloatingMenu(); createGroupFlow(''); });
+      menu.querySelector('[data-act="new"]').addEventListener('click', () => { closeFloatingMenu(); createGroupFlow('', ''); });
       menu.querySelector('[data-act="delete"]').addEventListener('click', () => { closeFloatingMenu(); deleteGroup(group.id); });
       document.body.appendChild(menu);
     }
@@ -868,14 +986,14 @@
       menu.querySelectorAll('[data-gid]').forEach((it) => {
         it.addEventListener('click', (e) => {
           e.stopPropagation();
-          assignConversation(convId, it.getAttribute('data-gid'));
+          assignConversation(convId, it.getAttribute('data-gid'), convTitle);
           closeFloatingMenu();
         });
       });
       const rmBtn = menu.querySelector('[data-act="remove"]');
       if (rmBtn) rmBtn.addEventListener('click', (e) => { e.stopPropagation(); assignConversation(convId, ''); closeFloatingMenu(); });
       const newBtn = menu.querySelector('[data-act="new"]');
-      if (newBtn) newBtn.addEventListener('click', (e) => { e.stopPropagation(); closeFloatingMenu(); createGroupFlow(convId); });
+      if (newBtn) newBtn.addEventListener('click', (e) => { e.stopPropagation(); closeFloatingMenu(); createGroupFlow(convId, convTitle); });
       document.body.appendChild(menu);
     }
 
@@ -885,7 +1003,7 @@
         if (pop.id === IDS.menu || pop.closest(`#${IDS.menu}`) || pop.closest(`#${IDS.modal}`)) continue;
         const text = (pop.textContent || '').trim();
 
-        // 1. "自定义侧边栏 / Customize Sidebar" popover/menu -> add "+ 新建分组"
+        // 1. "自定义侧边栏 / Customize Sidebar" menu -> add "+ 新建分组"
         if (/自定义侧边栏|Customize Sidebar|空闲对话|Idle Conversations|分组方式|Group By|装饰元素|筛选器/i.test(text) && !pop.querySelector('[data-agy-sg-new-item]')) {
           const sep = document.createElement('div');
           sep.className = 'agy-sg-native-sep';
@@ -897,7 +1015,7 @@
           item.addEventListener('click', (e) => {
             e.stopPropagation();
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-            setTimeout(() => createGroupFlow(''), 40);
+            setTimeout(() => createGroupFlow('', ''), 40);
           });
           pop.appendChild(sep);
           pop.appendChild(item);
@@ -933,6 +1051,7 @@
       injectStyles();
       const sidebarScroll = findSidebarScrollContainer();
       if (!sidebarScroll) return;
+      bindNativeDropToUngroup(sidebarScroll);
       syncNativeRows(sidebarScroll);
       renderFolders(sidebarScroll);
     }
@@ -940,7 +1059,7 @@
     async function refreshMeta(force = false) {
       try {
         const meta = await ipcRenderer.invoke('agy-sidebar-groups:meta', force);
-        if (meta) state.meta = meta;
+        if (meta && meta.conversations) state.meta = meta;
       } catch {}
       renderAll();
     }
@@ -968,7 +1087,7 @@
         timer = setTimeout(() => {
           timer = null;
           renderAll();
-        }, 260);
+        }, 240);
       });
       if (document.body) {
         mo.observe(document.body, { childList: true, subtree: true });
@@ -977,7 +1096,7 @@
       setInterval(() => {
         if (document.hidden) return;
         refreshMeta(false);
-      }, 4500);
+      }, 4000);
     }
 
     if (document.readyState === 'loading') {

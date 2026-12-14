@@ -18,7 +18,7 @@
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
     let cachedHub = { info: null, checkedAt: 0 };
-    let cachedTraj = { data: null, fetchedAt: 0 };
+    let cachedMeta = { data: null, fetchedAt: 0 };
 
     function readJsonSafe(fp) {
       try {
@@ -47,7 +47,6 @@
         for (const [convId, gid] of Object.entries(raw.assignments)) {
           const k = String(convId || '').trim().toLowerCase();
           const v = String(gid || '').trim();
-          // Strictly accept valid 36-char UUIDs only
           if (UUID_RE.test(k) && v && seenIds.has(v)) {
             assignments[k] = v;
           }
@@ -94,7 +93,7 @@
 
     function discoverLiveHubDaemon() {
       const now = Date.now();
-      if (cachedHub.info && now - cachedHub.checkedAt < 10000 && isPidAlive(cachedHub.info.pid)) {
+      if (cachedHub.info && now - cachedHub.checkedAt < 8000 && isPidAlive(cachedHub.info.pid)) {
         return cachedHub.info;
       }
       try {
@@ -118,7 +117,7 @@
       return null;
     }
 
-    function httpJsonRequest({ port, path: reqPath, headers = {}, body = {}, useHttps = false, timeoutMs = 2000 }) {
+    function httpPostJson({ port, path: reqPath, headers = {}, body = {}, useHttps = false, timeoutMs = 2500 }) {
       return new Promise((resolve) => {
         const mod = useHttps ? https : http;
         const req = mod.request({
@@ -126,7 +125,11 @@
           port: Number(port),
           path: reqPath,
           method: 'POST',
-          headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...headers },
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            ...headers
+          },
           timeout: timeoutMs,
           ...(useHttps ? { rejectUnauthorized: false } : {})
         }, (res) => {
@@ -145,59 +148,100 @@
       });
     }
 
-    async function fetchTrajectoriesMeta(forceRefresh) {
+    async function callConnectApi(hub, reqPath, body) {
+      const headers = {
+        'Connect-Protocol-Version': '1',
+        'x-antigravity-csrf-token': hub.csrfToken,
+        'x-codeium-csrf-token': hub.csrfToken
+      };
+      if (hub.httpPort) {
+        const res = await httpPostJson({ port: hub.httpPort, path: reqPath, headers, body, useHttps: false });
+        if (res) return res;
+      }
+      if (hub.httpsPort) {
+        const res = await httpPostJson({ port: hub.httpsPort, path: reqPath, headers, body, useHttps: true });
+        if (res) return res;
+      }
+      return null;
+    }
+
+    async function fetchAllConversationsMeta(forceRefresh) {
       const now = Date.now();
-      if (!forceRefresh && cachedTraj.data && now - cachedTraj.fetchedAt < 3000) {
-        return cachedTraj.data;
+      if (!forceRefresh && cachedMeta.data && now - cachedMeta.fetchedAt < 2500) {
+        return cachedMeta.data;
       }
       const hub = discoverLiveHubDaemon();
-      if (!hub) return cachedTraj.data || { conversations: {}, titleToId: {} };
-      const headers = { 'x-codeium-csrf-token': hub.csrfToken };
-      const reqPath = '/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories';
-      let res = null;
-      if (hub.httpPort) res = await httpJsonRequest({ port: hub.httpPort, path: reqPath, headers, body: {}, useHttps: false });
-      if (!res && hub.httpsPort) res = await httpJsonRequest({ port: hub.httpsPort, path: reqPath, headers, body: {}, useHttps: true });
+      if (!hub) return cachedMeta.data || { conversations: {} };
 
-      const summaries = (res && res.trajectorySummaries && typeof res.trajectorySummaries === 'object') ? res.trajectorySummaries : {};
       const conversations = {};
-      const titleCounts = {};
-      const titleFirstId = {};
+      let pageToken = '';
+      for (let page = 0; page < 6; page++) {
+        const body = { pageSize: 100, includeArchived: false };
+        if (pageToken) body.pageToken = pageToken;
+        const res = await callConnectApi(hub, '/product.v1.ConversationService/ListConversations', body);
+        if (!res || !Array.isArray(res.conversations)) break;
 
+        for (const c of res.conversations) {
+          if (!c || !c.id) continue;
+          const cid = String(c.id).trim().toLowerCase();
+          if (!UUID_RE.test(cid)) continue;
+          const ann = (c.annotations && typeof c.annotations === 'object') ? c.annotations : {};
+          const st = (c.state && typeof c.state === 'object') ? c.state : {};
+          const meta = (c.metadata && typeof c.metadata === 'object') ? c.metadata : {};
+          const title = String(ann.title || st.summary || '').trim();
+          const updatedMs = st.updateTime ? (Date.parse(st.updateTime) || 0) : (meta.createTime ? (Date.parse(meta.createTime) || 0) : 0);
+          const isRunning = st.runState === 'RUN_STATE_RUNNING' || st.runState === 'RUN_STATE_CANCELLING';
+          conversations[cid] = {
+            id: cid,
+            title,
+            updatedMs,
+            isRunning,
+            pinned: Boolean(ann.pinned),
+            archived: Boolean(ann.archived)
+          };
+        }
+
+        if (res.nextPageToken && typeof res.nextPageToken === 'string') {
+          pageToken = res.nextPageToken;
+        } else {
+          break;
+        }
+      }
+
+      // Supplement running/waiting state from GetAllCascadeTrajectories (catches waitingSteps approval states)
+      const trajRes = await callConnectApi(hub, '/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories', {});
+      const summaries = (trajRes && trajRes.trajectorySummaries && typeof trajRes.trajectorySummaries === 'object') ? trajRes.trajectorySummaries : {};
       for (const [id, item] of Object.entries(summaries)) {
         if (!item || typeof item !== 'object') continue;
         const cid = String(id).trim().toLowerCase();
         if (!UUID_RE.test(cid)) continue;
-        const title = String(
-          (item.annotations && item.annotations.title) ||
-          item.title ||
-          (item.trajectoryMetadata && item.trajectoryMetadata.title) ||
-          item.summary ||
-          ''
-        ).trim();
-        const updatedMs = item.lastModifiedTime ? (Date.parse(item.lastModifiedTime) || 0) : 0;
-        const isRunning = item.status === 'CASCADE_RUN_STATUS_RUNNING' ||
-          (Array.isArray(item.waitingSteps) && item.waitingSteps.length > 0);
-        const archived = Boolean(item.annotations && item.annotations.archived);
-        conversations[cid] = { id: cid, title, updatedMs, isRunning, archived };
-        if (title) {
-          titleCounts[title] = (titleCounts[title] || 0) + 1;
-          if (!titleFirstId[title]) titleFirstId[title] = cid;
+        const isWaiting = Array.isArray(item.waitingSteps) && item.waitingSteps.length > 0;
+        const isRun = item.status === 'CASCADE_RUN_STATUS_RUNNING' || isWaiting;
+        const tTitle = String((item.annotations && item.annotations.title) || item.summary || '').trim();
+        const tMs = item.lastModifiedTime ? (Date.parse(item.lastModifiedTime) || 0) : 0;
+        if (conversations[cid]) {
+          if (isRun) conversations[cid].isRunning = true;
+          if (!conversations[cid].title && tTitle) conversations[cid].title = tTitle;
+          if (tMs > conversations[cid].updatedMs) conversations[cid].updatedMs = tMs;
+        } else {
+          conversations[cid] = {
+            id: cid,
+            title: tTitle,
+            updatedMs: tMs,
+            isRunning: isRun,
+            pinned: false,
+            archived: Boolean(item.annotations && item.annotations.archived)
+          };
         }
       }
 
-      // Only map unambiguous unique titles as fallback lookup
-      const titleToId = {};
-      for (const [t, cnt] of Object.entries(titleCounts)) {
-        if (cnt === 1 && titleFirstId[t]) titleToId[t] = titleFirstId[t];
-      }
-
-      cachedTraj = { data: { conversations, titleToId }, fetchedAt: now };
-      return cachedTraj.data;
+      cachedMeta = { data: { conversations }, fetchedAt: now };
+      return cachedMeta.data;
     }
 
     ipcMain.handle('agy-sidebar-groups:load', async () => loadStore());
     ipcMain.handle('agy-sidebar-groups:save', async (_event, next) => saveStore(next));
-    ipcMain.handle('agy-sidebar-groups:meta', async (_event, force) => fetchTrajectoriesMeta(Boolean(force)));
+    ipcMain.handle('agy-sidebar-groups:meta', async (_event, force) => fetchAllConversationsMeta(Boolean(force)));
   } catch (err) {
     try { console.error('[AGY-Sidebar-Groups] main bridge error:', err); } catch {}
   }
