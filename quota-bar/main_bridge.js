@@ -19,6 +19,7 @@
     let cachedHub = { info: null, checkedAt: 0 };
     let quotaCache = { data: null, fetchedAt: 0 };
     let modelMapCache = { map: new Map(), fetchedAt: 0 };
+    const transcriptCache = new Map();
     const metaCache = new Map();
 
     function readJsonSafe(fp) {
@@ -146,50 +147,125 @@
     }
 
     function parseTranscript(convId) {
-      const out = {
+      const empty = {
+        sig: '',
         steps: 0,
         inputTokens: 0,
         cacheReadTokens: 0,
         outputTokens: 0,
         totalTokens: 0,
         contextTokens: 0,
-        cacheHitPct: null
+        cacheHitPct: null,
+        lastPlannerStep: -1,
+        lastCheckpointStep: -1,
+        lastCheckpointOutTokens: 0,
+        compactedAfterLastPlanner: false
       };
       try {
         const tp = path.join(BRAIN_DIR, convId, '.system_generated', 'logs', 'transcript.jsonl');
-        if (!fs.existsSync(tp)) return out;
+        if (!fs.existsSync(tp)) return empty;
+        const st = fs.statSync(tp);
+        const sig = `${st.size}:${Math.floor(st.mtimeMs)}`;
+        const prev = transcriptCache.get(convId);
+        if (prev && prev.sig === sig) return prev;
+
+        const out = { ...empty, sig };
         const lines = fs.readFileSync(tp, 'utf8').split('\n');
         for (const ln of lines) {
           const s = ln.trim();
           if (!s) continue;
           try {
             const obj = JSON.parse(s);
-            if (typeof obj.step_index === 'number' && obj.step_index + 1 > out.steps) {
-              out.steps = obj.step_index + 1;
-            }
-            if (obj.type === 'PLANNER_RESPONSE') {
+            const idx = typeof obj.step_index === 'number' ? obj.step_index : -1;
+            if (idx + 1 > out.steps) out.steps = idx + 1;
+
+            if (obj.type === 'CHECKPOINT') {
+              if (idx >= out.lastCheckpointStep) {
+                out.lastCheckpointStep = idx;
+                out.lastCheckpointOutTokens = Number(obj.output_tokens) || 0;
+              }
+              // Prior context was compacted away; reset post-compaction planner context
+              out.contextTokens = 0;
+            } else if (obj.type === 'PLANNER_RESPONSE') {
               const i = Number(obj.input_tokens) || 0;
               const c = Number(obj.cache_read_tokens) || 0;
               const o = Number(obj.output_tokens) || 0;
               out.inputTokens += i;
               out.cacheReadTokens += c;
               out.outputTokens += o;
+              if (idx >= out.lastPlannerStep) out.lastPlannerStep = idx;
               if (i + c > 0) out.contextTokens = i + c;
             }
           } catch {}
         }
+        out.compactedAfterLastPlanner = out.lastCheckpointStep > out.lastPlannerStep;
         out.totalTokens = out.inputTokens + out.cacheReadTokens + out.outputTokens;
         const denom = out.inputTokens + out.cacheReadTokens;
         out.cacheHitPct = denom > 0 ? Math.min(100, Math.round((out.cacheReadTokens / denom) * 1000) / 10) : null;
-      } catch {}
-      return out;
+        transcriptCache.set(convId, out);
+        return out;
+      } catch {
+        return empty;
+      }
     }
 
-    ipcMain.handle('agy-quota-bar:get-state', async (_event, rawConvId, forceRefresh) => {
+    function extractMetaFromGeneratorList(list, modelMap, prevData) {
+      let maxContextTokens = (prevData && prevData.maxContextTokens) || 0;
+      let estimatedTokensUsed = 0;
+      let systemBaseTokens = (prevData && prevData.systemBaseTokens) || 0;
+      let modelLabel = '';
+      let lastBreakdownStep = (prevData && prevData.lastBreakdownStep) || -1;
+
+      for (let i = list.length - 1; i >= 0; i--) {
+        const item = list[i];
+        const cm = item && item.chatModel;
+        if (!cm) continue;
+        if (!modelLabel) {
+          const mEnum = (item.plannerConfig && item.plannerConfig.requestedModel && (item.plannerConfig.requestedModel.model || item.plannerConfig.requestedModel.alias)) || cm.model || '';
+          const rawLbl = cm.modelDisplayName || (item.plannerConfig && item.plannerConfig.modelName) || cm.responseModel || '';
+          modelLabel = (mEnum && modelMap.get(String(mEnum))) || (rawLbl && modelMap.get(String(rawLbl).toLowerCase())) || rawLbl || mEnum || '';
+        }
+        const cwm = cm.chatStartMetadata && cm.chatStartMetadata.contextWindowMetadata;
+        if (cwm) {
+          if (Number(cwm.maxContextTokens) > 0) maxContextTokens = Number(cwm.maxContextTokens);
+          const tb = cwm.tokenBreakdown;
+          const tbTotal = tb && Number(tb.totalTokens) > 0 ? Number(tb.totalTokens) : 0;
+          if (!estimatedTokensUsed) {
+            estimatedTokensUsed = tbTotal || (Number(cwm.estimatedTokensUsed) > 0 ? Number(cwm.estimatedTokensUsed) : 0);
+          }
+          if (tb && Array.isArray(tb.groups)) {
+            let sysSum = 0;
+            for (const g of tb.groups) {
+              if (g && g.source === 'TOKEN_SOURCE_SYSTEM') {
+                sysSum += Number(g.numTokens) || 0;
+              } else if (g && g.type === 'TOKEN_TYPE_CHAT_MESSAGES' && Array.isArray(g.children) && g.children.length > 0) {
+                const lastChild = g.children[g.children.length - 1];
+                const m = lastChild && typeof lastChild.name === 'string' && lastChild.name.match(/^(\d+):/);
+                if (m) lastBreakdownStep = Math.max(lastBreakdownStep, Number(m[1]));
+              }
+            }
+            if (sysSum > 0) systemBaseTokens = sysSum;
+          }
+        }
+        if (estimatedTokensUsed > 0 && maxContextTokens > 0 && modelLabel) break;
+      }
+
+      return {
+        maxContextTokens,
+        estimatedTokensUsed: estimatedTokensUsed || (prevData && prevData.estimatedTokensUsed) || 0,
+        systemBaseTokens,
+        modelLabel: modelLabel || (prevData && prevData.modelLabel) || '',
+        lastBreakdownStep
+      };
+    }
+
+    ipcMain.handle('agy-quota-bar:get-state', async (_event, rawConvId, rawOpts) => {
       const now = Date.now();
       const convId = (rawConvId && UUID_RE.test(String(rawConvId).trim())) ? String(rawConvId).trim().toLowerCase() : '';
+      const forceQuota = typeof rawOpts === 'object' && rawOpts !== null ? Boolean(rawOpts.forceQuota) : Boolean(rawOpts);
+      const forceContext = typeof rawOpts === 'object' && rawOpts !== null ? Boolean(rawOpts.forceContext) : Boolean(rawOpts);
 
-      if (forceRefresh || now - quotaCache.fetchedAt > 15000 || !quotaCache.data) {
+      if (forceQuota || now - quotaCache.fetchedAt > 15000 || !quotaCache.data) {
         const qRes = await callLs('RetrieveUserQuotaSummary', {
           metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' }
         });
@@ -215,41 +291,47 @@
       if (convId) {
         const parsed = parseTranscript(convId);
         const cached = metaCache.get(convId);
-        let gm = (!forceRefresh && cached && now - cached.ts < 3500 && cached.steps === parsed.steps) ? cached.data : null;
+        const transcriptChanged = !cached || cached.sig !== parsed.sig || cached.steps !== parsed.steps;
+        let gm = (!forceContext && !transcriptChanged && cached && now - cached.ts < 800) ? cached.data : null;
+
         if (!gm) {
+          const prevLen = (cached && Number(cached.gmLen)) || 0;
+          const reqOffset = (!forceContext && prevLen >= 4) ? Math.max(0, prevLen - 2) : 0;
           const [gmRes, modelMap] = await Promise.all([
             callLs('GetCascadeTrajectoryGeneratorMetadata', {
               cascadeId: convId,
-              generatorMetadataOffset: 0,
+              generatorMetadataOffset: reqOffset,
               includeMessages: false
             }),
-            getModelLabelMap(Boolean(forceRefresh))
+            getModelLabelMap(forceQuota)
           ]);
-          const list = gmRes && Array.isArray(gmRes.generatorMetadata) ? gmRes.generatorMetadata : [];
-          let maxContextTokens = 0;
-          let estimatedTokensUsed = 0;
-          let modelLabel = '';
-          for (let i = list.length - 1; i >= 0; i--) {
-            const item = list[i];
-            const cm = item && item.chatModel;
-            if (!cm) continue;
-            if (!modelLabel) {
-              const mEnum = (item.plannerConfig && item.plannerConfig.requestedModel && (item.plannerConfig.requestedModel.model || item.plannerConfig.requestedModel.alias)) || cm.model || '';
-              const rawLbl = cm.modelDisplayName || (item.plannerConfig && item.plannerConfig.modelName) || cm.responseModel || '';
-              modelLabel = (mEnum && modelMap.get(String(mEnum))) || (rawLbl && modelMap.get(String(rawLbl).toLowerCase())) || rawLbl || mEnum || '';
-            }
-            const cwm = cm.chatStartMetadata && cm.chatStartMetadata.contextWindowMetadata;
-            if (cwm) {
-              if (!maxContextTokens && Number(cwm.maxContextTokens) > 0) maxContextTokens = Number(cwm.maxContextTokens);
-              if (!estimatedTokensUsed && Number(cwm.estimatedTokensUsed) > 0) estimatedTokensUsed = Number(cwm.estimatedTokensUsed);
-            }
-            if (maxContextTokens > 0 && modelLabel) break;
+          let list = gmRes && Array.isArray(gmRes.generatorMetadata) ? gmRes.generatorMetadata : [];
+          let nextLen = reqOffset + list.length;
+          if (reqOffset > 0 && list.length === 0) {
+            const fullRes = await callLs('GetCascadeTrajectoryGeneratorMetadata', {
+              cascadeId: convId,
+              generatorMetadataOffset: 0,
+              includeMessages: false
+            });
+            list = fullRes && Array.isArray(fullRes.generatorMetadata) ? fullRes.generatorMetadata : [];
+            nextLen = list.length;
           }
-          gm = { maxContextTokens, estimatedTokensUsed, modelLabel };
-          metaCache.set(convId, { ts: now, steps: parsed.steps, data: gm });
+          gm = extractMetaFromGeneratorList(list, modelMap, cached ? cached.data : null);
+          metaCache.set(convId, { ts: now, sig: parsed.sig, steps: parsed.steps, gmLen: nextLen, data: gm });
         }
 
-        const ctxTok = Math.max(parsed.contextTokens, gm.estimatedTokensUsed || 0);
+        const gmIsPreCompaction = parsed.compactedAfterLastPlanner && gm.lastBreakdownStep < parsed.lastCheckpointStep;
+        let ctxTok = 0;
+        let postCompactEstimate = false;
+        if (gmIsPreCompaction) {
+          ctxTok = (gm.systemBaseTokens || 35000) + (parsed.lastCheckpointOutTokens || 0);
+          postCompactEstimate = true;
+        } else if (gm.estimatedTokensUsed > 0) {
+          ctxTok = gm.estimatedTokensUsed;
+        } else {
+          ctxTok = parsed.contextTokens || 0;
+        }
+
         const ctxMax = gm.maxContextTokens || 0;
         const zeroPct = (parsed.steps === 0 && ctxTok === 0) ? 0 : null;
         conv = {
@@ -258,6 +340,7 @@
           contextTokens: ctxTok,
           contextMaxTokens: ctxMax,
           contextPct: ctxMax > 0 ? Math.min(100, Math.round((ctxTok / ctxMax) * 1000) / 10) : zeroPct,
+          postCompactEstimate,
           totalTokens: parsed.totalTokens,
           cacheHitPct: parsed.cacheHitPct
         };

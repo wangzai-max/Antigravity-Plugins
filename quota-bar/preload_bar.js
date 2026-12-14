@@ -16,7 +16,12 @@
     const state = {
       activeConvId: '__init__',
       data: null,
-      inFlight: false
+      inFlight: false,
+      nativeRingEl: null,
+      nativeRingObserver: null,
+      nativeRingPct: null,
+      nativeRingFreshUntil: 0,
+      ringRefreshTimer: null
     };
 
     function fmtTok(n) {
@@ -225,6 +230,82 @@
       return candidates[0] || null;
     }
 
+    function readNativeContextRingPct(btn) {
+      if (!btn || !btn.isConnected) return null;
+      const ariaNow = btn.getAttribute('aria-valuenow');
+      if (ariaNow !== null && ariaNow !== '') {
+        const v = Number(ariaNow);
+        if (Number.isFinite(v) && v >= 0 && v <= 100) return Math.round(v * 10) / 10;
+      }
+      const label = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''}`;
+      const lm = label.match(/(\d+(?:\.\d+)?)\s*%/);
+      if (lm) {
+        const v = Number(lm[1]);
+        if (Number.isFinite(v) && v >= 0 && v <= 100) return Math.round(v * 10) / 10;
+      }
+      const circles = Array.from(btn.querySelectorAll('svg circle'));
+      for (let i = circles.length - 1; i >= 0; i--) {
+        const c = circles[i];
+        const r = parseFloat(c.getAttribute('r') || '0');
+        if (!(r > 0)) continue;
+        const circum = 2 * Math.PI * r;
+        const dashArrRaw = c.getAttribute('stroke-dasharray') || (c.style && c.style.strokeDasharray) || '';
+        const dashOffRaw = c.getAttribute('stroke-dashoffset') || (c.style && c.style.strokeDashoffset) || '';
+        if (!dashArrRaw && !dashOffRaw) continue;
+        const nums = dashArrRaw.match(/[\d.]+/g);
+        if (dashOffRaw !== '') {
+          const base = (nums && nums.length > 0 && Number(nums[0]) > 0) ? Number(nums[0]) : circum;
+          const off = parseFloat(dashOffRaw);
+          if (Number.isFinite(off) && base > 0) {
+            const pct = Math.max(0, Math.min(100, ((base - off) / base) * 100));
+            return Math.round(pct * 10) / 10;
+          }
+        } else if (nums && nums.length >= 2) {
+          const filled = Number(nums[0]);
+          const total = Number(nums[1]) || circum;
+          if (Number.isFinite(filled) && total > 0) {
+            const pct = Math.max(0, Math.min(100, (filled / Math.max(circum * 0.9, total)) * 100));
+            return Math.round(pct * 10) / 10;
+          }
+        }
+      }
+      return null;
+    }
+
+    function bindNativeRingObserver(inputBox) {
+      const ringBtn = findNativeContextRingButton(inputBox);
+      if (ringBtn === state.nativeRingEl) return;
+      if (state.nativeRingObserver) {
+        try { state.nativeRingObserver.disconnect(); } catch {}
+        state.nativeRingObserver = null;
+      }
+      state.nativeRingEl = ringBtn;
+      if (!ringBtn) return;
+
+      const handleRingChange = () => {
+        const pct = readNativeContextRingPct(ringBtn);
+        if (pct !== null && pct !== state.nativeRingPct) {
+          state.nativeRingPct = pct;
+          state.nativeRingFreshUntil = Date.now() + 1800;
+          render();
+        }
+        if (state.ringRefreshTimer) clearTimeout(state.ringRefreshTimer);
+        state.ringRefreshTimer = setTimeout(() => {
+          state.ringRefreshTimer = null;
+          refresh({ forceContext: true, forceQuota: false });
+        }, 120);
+      };
+
+      state.nativeRingPct = readNativeContextRingPct(ringBtn);
+      state.nativeRingObserver = new MutationObserver(handleRingChange);
+      state.nativeRingObserver.observe(ringBtn, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+        attributeFilter: ['stroke-dasharray', 'stroke-dashoffset', 'style', 'aria-valuenow', 'aria-label', 'title', 'd']
+      });
+    }
+
     function ensureBar() {
       injectStyles();
       const inputBox = findVisibleEl('[data-testid="agent-input-box"]') || document.querySelector('[data-testid="agent-input-box"]');
@@ -259,6 +340,7 @@
           mount.target.insertAdjacentElement('afterend', bar);
         }
       }
+      bindNativeRingObserver(inputBox);
       return bar;
     }
 
@@ -299,7 +381,13 @@
       const col5 = rem5 !== null ? quotaColor(rem5) : '#94a3b8';
       const colW = remW !== null ? quotaColor(remW) : '#94a3b8';
 
-      const ctxPct = conv && conv.contextPct !== null && conv.contextPct !== undefined ? Math.round(conv.contextPct) : null;
+      let rawCtxPct = conv && conv.contextPct !== null && conv.contextPct !== undefined ? conv.contextPct : null;
+      if (state.nativeRingPct !== null) {
+        if ((conv && conv.postCompactEstimate) || Date.now() < state.nativeRingFreshUntil) {
+          rawCtxPct = state.nativeRingPct;
+        }
+      }
+      const ctxPct = rawCtxPct !== null ? Math.round(rawCtxPct) : null;
       const colC = ctxPct !== null ? ctxColor(ctxPct) : '#94a3b8';
 
       const ctxText = ctxPct !== null
@@ -332,15 +420,24 @@
       if (bar.innerHTML !== html) bar.innerHTML = html;
     }
 
-    async function refresh(forceRefresh = false) {
-      if (state.inFlight && !forceRefresh) return;
+    async function refresh(opts = false) {
+      const forceQuota = typeof opts === 'object' && opts !== null ? Boolean(opts.forceQuota) : Boolean(opts);
+      const forceContext = typeof opts === 'object' && opts !== null ? Boolean(opts.forceContext) : Boolean(opts);
+      if (state.inFlight && !forceContext && !forceQuota) return;
       state.inFlight = true;
       try {
         const convId = detectActiveConvId();
+        if (convId !== state.activeConvId) {
+          state.nativeRingPct = state.nativeRingEl ? readNativeContextRingPct(state.nativeRingEl) : null;
+          state.nativeRingFreshUntil = 0;
+        }
         state.activeConvId = convId;
-        const res = await ipcRenderer.invoke('agy-quota-bar:get-state', convId, Boolean(forceRefresh));
+        const res = await ipcRenderer.invoke('agy-quota-bar:get-state', convId, { forceQuota, forceContext });
         if (res && res.ok) {
           state.data = res;
+          if (!res.conv || !res.conv.postCompactEstimate) {
+            state.nativeRingFreshUntil = 0;
+          }
         }
         render();
       } catch {
@@ -352,7 +449,7 @@
 
     function start() {
       render();
-      refresh(true);
+      refresh({ forceQuota: true, forceContext: true });
 
       let domTimer = null;
       const mo = new MutationObserver(() => {
@@ -362,9 +459,9 @@
           ensureBar();
           const cur = detectActiveConvId();
           if (cur !== state.activeConvId) {
-            refresh(false);
+            refresh({ forceQuota: false, forceContext: true });
           }
-        }, 300);
+        }, 250);
       });
       if (document.body) {
         mo.observe(document.body, { childList: true, subtree: true });
@@ -372,8 +469,8 @@
 
       setInterval(() => {
         if (document.hidden) return;
-        refresh(false);
-      }, 4500);
+        refresh({ forceQuota: false, forceContext: false });
+      }, 2000);
     }
 
     if (document.readyState === 'loading') {
