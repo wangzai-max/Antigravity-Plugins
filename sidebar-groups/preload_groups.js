@@ -15,6 +15,7 @@
       modal: 'agy-sg-modal'
     };
 
+    const MAX_VISIBLE_PER_GROUP = 5;
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const URL_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
     const ROW_SELECTOR = '[data-cascade-id], [data-conversation-id], a[href*="/c/"]';
@@ -24,6 +25,7 @@
       store: { version: 2, groups: [], assignments: {}, titles: {} },
       meta: { conversations: {} },
       domMeta: {},
+      expandedOverflowGroups: new Set(),
       draggingConvId: '',
       draggingTitle: '',
       draggingGroupId: '',
@@ -34,7 +36,7 @@
     function isVisibleEl(el) {
       if (!el || !el.isConnected) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
+      return r.width > 0 && r.height > 0 && r.left > -4000;
     }
 
     function escapeHtml(s) {
@@ -79,16 +81,16 @@
 #${IDS.container} {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 4px 8px 6px;
-  max-height: 44vh;
+  gap: 8px;
+  padding: 6px 8px 8px;
+  max-height: 48vh;
   overflow-y: auto;
   flex-shrink: 0;
   position: relative;
   z-index: 5;
   font-family: inherit;
   user-select: none;
-  border-bottom: 1px solid color-mix(in srgb, var(--foreground, #fff) 8%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground, #fff) 7%, transparent);
   -webkit-app-region: no-drag;
 }
 #${IDS.container}.is-empty {
@@ -101,7 +103,7 @@
   transition: background 0.14s ease, outline-color 0.14s ease;
 }
 .agy-sg-section.is-drop-hover {
-  background: rgba(69, 117, 180, 0.18);
+  background: rgba(69, 117, 180, 0.16);
   outline: 1px solid rgba(69, 117, 180, 0.72);
 }
 .agy-sg-section.is-group-drop-before {
@@ -111,85 +113,68 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  height: 28px;
+  gap: 4px;
+  height: 26px;
   padding: 0 8px;
-  border-radius: 7px;
+  border-radius: 6px;
   font-family: inherit;
   font-size: 12px;
-  font-weight: 500;
-  color: var(--muted-foreground, #9ca3af);
+  font-weight: 400;
+  color: var(--muted-foreground, #8e929b);
   cursor: pointer;
 }
 .agy-sg-header:hover {
-  color: var(--foreground, #e5e7eb);
-  background: color-mix(in srgb, var(--foreground, #fff) 6%, transparent);
+  color: var(--foreground, #d4d4d8);
 }
 .agy-sg-header-left {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
-  flex: 1;
-}
-.agy-sg-chevron {
-  width: 12px;
-  height: 12px;
-  flex-shrink: 0;
-  opacity: 0.7;
-  transition: transform 0.14s ease;
-}
-.agy-sg-section.is-collapsed .agy-sg-chevron {
-  transform: rotate(-90deg);
-}
-.agy-sg-folder-ico {
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-  opacity: 0.82;
 }
 .agy-sg-header-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.agy-sg-header-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.agy-sg-chevron {
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
+  opacity: 0.75;
+  transition: transform 0.15s ease;
 }
-.agy-sg-header-cnt {
-  font-size: 11px;
-  opacity: 0.55;
-  font-variant-numeric: tabular-nums;
+.agy-sg-section.is-collapsed .agy-sg-chevron {
+  transform: rotate(-90deg);
 }
 .agy-sg-header-more {
   display: none;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
   border: none;
   background: transparent;
-  color: inherit;
+  color: var(--muted-foreground, #8e929b);
   cursor: pointer;
   padding: 0;
   font-size: 13px;
   line-height: 1;
+  flex-shrink: 0;
 }
 .agy-sg-header:hover .agy-sg-header-more {
   display: inline-flex;
 }
 .agy-sg-header-more:hover {
-  background: color-mix(in srgb, var(--foreground, #fff) 12%, transparent);
+  color: var(--foreground, #e5e7eb);
+  background: color-mix(in srgb, var(--foreground, #fff) 10%, transparent);
 }
 .agy-sg-list {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 1px 0 3px 10px;
+  padding: 2px 0 0;
 }
 .agy-sg-section.is-collapsed .agy-sg-list {
   display: none;
@@ -217,77 +202,73 @@
   color: var(--foreground, #ffffff);
   font-weight: 500;
 }
-.agy-sg-item-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.agy-sg-item-title {
   min-width: 0;
   flex: 1;
-}
-.agy-sg-run-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #07C160;
-  flex-shrink: 0;
-  animation: agySgPulse 1.4s ease-in-out infinite;
-}
-@keyframes agySgPulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.4; transform: scale(0.82); }
-}
-.agy-sg-item-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.agy-sg-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
 }
 .agy-sg-item-time {
   font-size: 11.5px;
   color: var(--muted-foreground, #8e929b);
-  flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
+.agy-sg-spinner {
+  display: block;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: var(--muted-foreground, #9ca3af);
+  animation: agySgSpin 0.9s linear infinite;
+}
+@keyframes agySgSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.agy-sg-more-toggle {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--muted-foreground, #8e929b);
+  cursor: pointer;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+.agy-sg-more-toggle:hover {
+  color: var(--foreground, #d4d4d8);
+  background: color-mix(in srgb, var(--foreground, #fff) 5%, transparent);
+}
 .agy-sg-empty-hint {
-  padding: 5px 8px;
+  padding: 4px 8px;
   font-size: 11.5px;
   color: var(--muted-foreground, #71717a);
-  opacity: 0.72;
+  opacity: 0.7;
 }
+/* Off-screen hidden native rows keep layout size so React click events fire cleanly with ZERO flicker */
 .agy-sg-hidden-native {
-  position: absolute !important;
-  width: 0 !important;
-  height: 0 !important;
-  min-height: 0 !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  border: 0 !important;
-  overflow: hidden !important;
+  position: fixed !important;
+  left: -9999px !important;
+  top: -9999px !important;
+  width: 240px !important;
+  height: 32px !important;
   opacity: 0 !important;
+  overflow: hidden !important;
   pointer-events: none !important;
+  margin: 0 !important;
 }
 .agy-sg-ungroup-hover {
   outline: 1px dashed rgba(156, 163, 175, 0.55);
   outline-offset: -2px;
-}
-.agy-sg-running-tag {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  margin-left: 6px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-family: inherit;
-  font-size: 10.5px;
-  line-height: 1.25;
-  font-weight: 400;
-  color: var(--muted-foreground, #9ca3af);
-  background: color-mix(in srgb, var(--foreground, #fff) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--foreground, #fff) 10%, transparent);
-  max-width: 68px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  pointer-events: none;
 }
 .agy-sg-native-sep {
   height: 1px;
@@ -492,6 +473,7 @@
 
     function deleteGroup(groupId) {
       state.store.groups = state.store.groups.filter((g) => g.id !== groupId);
+      state.expandedOverflowGroups.delete(groupId);
       for (const [k, v] of Object.entries(state.store.assignments)) {
         if (v === groupId) delete state.store.assignments[k];
       }
@@ -530,6 +512,16 @@
       persistStore();
     }
 
+    function sortGroupItems(items) {
+      // Running conversations stay in their own group and float to the top of that group
+      return items.sort((a, b) => {
+        if (Boolean(a.isRunning) !== Boolean(b.isRunning)) {
+          return a.isRunning ? -1 : 1;
+        }
+        return (b.updatedMs || 0) - (a.updatedMs || 0);
+      });
+    }
+
     function getReactProps(el) {
       if (!el) return null;
       const key = Object.keys(el).find((k) => k.startsWith('__reactProps$'));
@@ -538,11 +530,8 @@
 
     function findClickableTargetInsideRow(row) {
       if (!row) return null;
-      // 1. Prefer an element inside row (or row itself) whose React props expose onClick / onMouseDown / onPointerDown
       const candidates = [row, ...Array.from(row.querySelectorAll('a, button, [role="button"], div, span'))];
       for (const el of candidates) {
-        if (el.closest && el.closest('.agy-sg-running-tag')) continue;
-        // Skip small action buttons (like archive/pin/more icons on the right)
         if (el !== row && el.tagName === 'BUTTON') {
           const r = el.getBoundingClientRect();
           if (r.width > 0 && r.width <= 36 && r.height <= 36) continue;
@@ -552,7 +541,6 @@
           return el;
         }
       }
-      // 2. Fallback to anchor or primary non-icon button inside row
       const anchor = row.querySelector('a[href*="/c/"], a');
       if (anchor) return anchor;
       const btns = Array.from(row.querySelectorAll('button, [role="button"]')).filter((b) => {
@@ -596,6 +584,7 @@
       return false;
     }
 
+    // Zero-flicker click: keep .agy-sg-hidden-native off-screen at (-9999px) without ever un-hiding it in place
     function clickNativeRowByConvId(cid) {
       const sidebar = findSidebarScrollContainer();
       const scope = sidebar || document;
@@ -609,38 +598,8 @@
       const nativeRow = candidates[0] || null;
       if (!nativeRow) return false;
 
-      const wasHidden = nativeRow.classList.contains('agy-sg-hidden-native');
-      if (wasHidden) nativeRow.classList.remove('agy-sg-hidden-native');
       const target = findClickableTargetInsideRow(nativeRow);
-      const ok = dispatchRealClick(target);
-      if (wasHidden) {
-        setTimeout(() => {
-          nativeRow.classList.add('agy-sg-hidden-native');
-          renderAll();
-        }, 120);
-      }
-      return ok;
-    }
-
-    function navigateToConversation(convId) {
-      const cid = String(convId || '').trim().toLowerCase();
-      if (!UUID_RE.test(cid)) return;
-
-      if (clickNativeRowByConvId(cid)) return;
-
-      // If the conversation is currently collapsed under "显示其余 N 项", expand it first and then click
-      if (tryExpandShowMoreInSidebar()) {
-        setTimeout(() => {
-          const sidebar = findSidebarScrollContainer();
-          if (sidebar) syncNativeRows(sidebar);
-          if (!clickNativeRowByConvId(cid)) {
-            fallbackUrlNavigate(cid);
-          }
-        }, 160);
-        return;
-      }
-
-      fallbackUrlNavigate(cid);
+      return dispatchRealClick(target);
     }
 
     function fallbackUrlNavigate(cid) {
@@ -650,6 +609,30 @@
       } catch {
         window.location.href = `/c/${cid}`;
       }
+    }
+
+    function navigateToConversation(convId) {
+      const cid = String(convId || '').trim().toLowerCase();
+      if (!UUID_RE.test(cid)) return;
+
+      if (clickNativeRowByConvId(cid)) {
+        setTimeout(() => renderAll(), 80);
+        return;
+      }
+
+      if (tryExpandShowMoreInSidebar()) {
+        setTimeout(() => {
+          const sidebar = findSidebarScrollContainer();
+          if (sidebar) syncNativeRows(sidebar);
+          if (!clickNativeRowByConvId(cid)) {
+            fallbackUrlNavigate(cid);
+          }
+          setTimeout(() => renderAll(), 80);
+        }, 160);
+        return;
+      }
+
+      fallbackUrlNavigate(cid);
     }
 
     function extractUuidFromEl(el) {
@@ -668,8 +651,6 @@
       const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
       let node;
       while ((node = walker.nextNode())) {
-        const pe = node.parentElement;
-        if (pe && pe.closest('.agy-sg-running-tag')) continue;
         const t = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
         if (t) parts.push(t);
       }
@@ -733,7 +714,6 @@
       return Array.from(byConvId.values());
     }
 
-    // Allow dragging an assigned conversation back into the native Idle area to ungroup it
     function bindNativeDropToUngroup(sidebarScroll) {
       if (!sidebarScroll || sidebarScroll.dataset.agySgDropBound) return;
       sidebarScroll.dataset.agySgDropBound = '1';
@@ -781,6 +761,8 @@
       return box;
     }
 
+    const SPINNER_SVG = `<svg class="agy-sg-spinner" viewBox="0 0 16 16" fill="none" aria-label="执行中"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.8"/><path d="M13.5 8a5.5 5.5 0 0 0-5.5-5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+
     function renderFolders(sidebarScroll) {
       const box = ensureFoldersContainer(sidebarScroll);
       if (!box) return;
@@ -812,40 +794,49 @@
         });
       }
       for (const list of byGroup.values()) {
-        list.sort((a, b) => (b.updatedMs || 0) - (a.updatedMs || 0));
+        sortGroupItems(list);
       }
 
       const sectionsHtml = state.store.groups.map((g) => {
         const items = byGroup.get(g.id) || [];
-        const itemsHtml = items.length === 0
-          ? `<div class="agy-sg-empty-hint">拖动对话或右键移入</div>`
-          : items.map((c) => {
-              const isCur = c.id === activeConvId;
-              return `
-                <div class="agy-sg-item ${isCur ? 'is-current' : ''}" data-conv-id="${escapeHtml(c.id)}" draggable="true" title="${escapeHtml(c.title)}">
-                  <div class="agy-sg-item-left">
-                    ${c.isRunning ? '<span class="agy-sg-run-dot" title="执行中"></span>' : ''}
-                    <span class="agy-sg-item-title">${escapeHtml(c.title)}</span>
-                  </div>
-                  ${c.timeStr ? `<span class="agy-sg-item-time">${escapeHtml(c.timeStr)}</span>` : ''}
-                </div>
-              `;
-            }).join('');
+        const isOverflowExpanded = state.expandedOverflowGroups.has(g.id);
+        const hiddenCount = Math.max(0, items.length - MAX_VISIBLE_PER_GROUP);
+        const visibleItems = (hiddenCount > 0 && !isOverflowExpanded) ? items.slice(0, MAX_VISIBLE_PER_GROUP) : items;
+
+        let listInnerHtml = '';
+        if (items.length === 0) {
+          listInnerHtml = `<div class="agy-sg-empty-hint">拖动对话或右键移入</div>`;
+        } else {
+          listInnerHtml = visibleItems.map((c) => {
+            const isCur = c.id === activeConvId;
+            const rightHtml = c.isRunning
+              ? `<span class="agy-sg-item-right" title="执行中">${SPINNER_SVG}</span>`
+              : (c.timeStr ? `<span class="agy-sg-item-right"><span class="agy-sg-item-time">${escapeHtml(c.timeStr)}</span></span>` : '');
+            return `
+              <div class="agy-sg-item ${isCur ? 'is-current' : ''}" data-conv-id="${escapeHtml(c.id)}" draggable="true" title="${escapeHtml(c.title)}">
+                <span class="agy-sg-item-title">${escapeHtml(c.title)}</span>
+                ${rightHtml}
+              </div>
+            `;
+          }).join('');
+
+          if (hiddenCount > 0) {
+            listInnerHtml += isOverflowExpanded
+              ? `<div class="agy-sg-more-toggle" data-toggle-more="${escapeHtml(g.id)}">收起</div>`
+              : `<div class="agy-sg-more-toggle" data-toggle-more="${escapeHtml(g.id)}">显示其余 ${hiddenCount} 项</div>`;
+          }
+        }
 
         return `
           <div class="agy-sg-section ${g.collapsed ? 'is-collapsed' : ''}" data-group-id="${escapeHtml(g.id)}">
-            <div class="agy-sg-header" data-group-header="${escapeHtml(g.id)}" draggable="true" title="点击折叠/展开 · 拖动可调整分组顺序 · 右键管理">
+            <div class="agy-sg-header" data-group-header="${escapeHtml(g.id)}" draggable="true" title="点击折叠/展开 · 拖动调整分组顺序 · 右键管理">
               <div class="agy-sg-header-left">
-                <svg class="agy-sg-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
-                <svg class="agy-sg-folder-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.4 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7z"/></svg>
                 <span class="agy-sg-header-name">${escapeHtml(g.name)}</span>
+                <svg class="agy-sg-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
               </div>
-              <div class="agy-sg-header-right">
-                <button type="button" class="agy-sg-header-more" data-group-more="${escapeHtml(g.id)}" title="管理分组">⋯</button>
-                <span class="agy-sg-header-cnt">${items.length}</span>
-              </div>
+              <button type="button" class="agy-sg-header-more" data-group-more="${escapeHtml(g.id)}" title="管理分组">⋯</button>
             </div>
-            <div class="agy-sg-list">${itemsHtml}</div>
+            <div class="agy-sg-list">${listInnerHtml}</div>
           </div>
         `;
       }).join('');
@@ -933,6 +924,19 @@
             openGroupManageMenu(r.right + 4, r.bottom + 2, group);
           });
         }
+
+        const toggleMore = sec.querySelector('[data-toggle-more]');
+        if (toggleMore) {
+          toggleMore.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (state.expandedOverflowGroups.has(gid)) {
+              state.expandedOverflowGroups.delete(gid);
+            } else {
+              state.expandedOverflowGroups.add(gid);
+            }
+            renderAll();
+          });
+        }
       });
 
       box.querySelectorAll('.agy-sg-item[data-conv-id]').forEach((item) => {
@@ -971,7 +975,6 @@
 
     function syncNativeRows(sidebarScroll) {
       const groupById = new Map(state.store.groups.map((g) => [g.id, g]));
-      const convMap = (state.meta && state.meta.conversations) || {};
       const rows = getNativeSidebarRows(sidebarScroll);
       let titlesDirty = false;
       if (!state.store.titles || typeof state.store.titles !== 'object') state.store.titles = {};
@@ -1018,33 +1021,13 @@
           });
         }
 
-        const existingBadges = Array.from(row.querySelectorAll('.agy-sg-running-tag'));
+        // Assigned conversations ALWAYS stay in their own group (whether idle or running)
         const gid = state.store.assignments[convId];
         const grp = gid ? groupById.get(gid) : null;
-        const cInfo = convMap[convId];
-        const isRunning = Boolean(cInfo && cInfo.isRunning);
-
-        if (!grp) {
-          row.classList.remove('agy-sg-hidden-native');
-          existingBadges.forEach((b) => b.remove());
-          continue;
-        }
-
-        if (isRunning) {
-          row.classList.remove('agy-sg-hidden-native');
-          if (existingBadges.length > 1) existingBadges.slice(1).forEach((b) => b.remove());
-          let badge = existingBadges[0];
-          if (!badge) {
-            badge = document.createElement('span');
-            badge.className = 'agy-sg-running-tag';
-            const flexHost = (window.getComputedStyle(row).display.includes('flex') ? row : row.querySelector('a, button, div')) || row;
-            flexHost.appendChild(badge);
-          }
-          if (badge.textContent !== grp.name) badge.textContent = grp.name;
-          badge.title = `分组：${grp.name}`;
-        } else {
-          existingBadges.forEach((b) => b.remove());
+        if (grp) {
           row.classList.add('agy-sg-hidden-native');
+        } else {
+          row.classList.remove('agy-sg-hidden-native');
         }
       }
 
@@ -1109,16 +1092,38 @@
       document.body.appendChild(menu);
     }
 
+    function findMenuSectionHost(pop, anchorRegex) {
+      // Find the direct child of pop (or inner list) matching anchorRegex (e.g. "高级" / "Advanced") so we insert cleanly BEFORE it without clipping the bottom border
+      const els = Array.from(pop.querySelectorAll('button, [role="menuitem"], div')).filter(isVisibleEl);
+      for (const el of els) {
+        const txt = (el.textContent || '').trim();
+        if (txt.length <= 24 && anchorRegex.test(txt)) {
+          // Walk up to a direct child of pop or of pop's primary flex column container
+          let cur = el;
+          while (cur && cur.parentElement && cur.parentElement !== pop) {
+            const p = cur.parentElement;
+            const r = cur.getBoundingClientRect();
+            const pr = p.getBoundingClientRect();
+            if (r.height <= 46 && pr.height > 80) {
+              return { parent: p, beforeEl: cur };
+            }
+            cur = p;
+          }
+          if (cur && cur.parentElement) return { parent: cur.parentElement, beforeEl: cur };
+        }
+      }
+      return null;
+    }
+
     function tryInjectIntoNativeMenus() {
       const popups = Array.from(document.querySelectorAll('[role="menu"], [role="dialog"], [data-radix-menu-content], [data-radix-popper-content-wrapper] > div')).filter(isVisibleEl);
       for (const pop of popups) {
         if (pop.id === IDS.menu || pop.closest(`#${IDS.menu}`) || pop.closest(`#${IDS.modal}`)) continue;
         const text = (pop.textContent || '').trim();
 
-        // 1. "自定义侧边栏 / Customize Sidebar" menu -> add "+ 新建分组"
-        if (/自定义侧边栏|Customize Sidebar|空闲对话|Idle Conversations|分组方式|Group By|装饰元素|筛选器/i.test(text) && !pop.querySelector('[data-agy-sg-new-item]')) {
-          const sep = document.createElement('div');
-          sep.className = 'agy-sg-native-sep';
+        // 1. "自定义侧边栏" main popover ONLY (skip submenus like "项目 / 状态 / 无")
+        const isCustomizeMain = /分组方式|Group By/i.test(text) && /排序方式|Sort By|仅已归档|Archived Only|高级|Advanced/i.test(text);
+        if (isCustomizeMain && !pop.querySelector('[data-agy-sg-new-item]')) {
           const item = document.createElement('div');
           item.className = 'agy-sg-native-item';
           item.setAttribute('role', 'menuitem');
@@ -1129,13 +1134,26 @@
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
             setTimeout(() => createGroupFlow('', ''), 40);
           });
-          pop.appendChild(sep);
-          pop.appendChild(item);
+
+          // Insert cleanly right ABOVE "高级 / Advanced" so the bottom of the popover is never clipped
+          const advAnchor = findMenuSectionHost(pop, /^(高级|Advanced)$/);
+          if (advAnchor && advAnchor.parent && advAnchor.beforeEl) {
+            const sep = document.createElement('div');
+            sep.className = 'agy-sg-native-sep';
+            advAnchor.parent.insertBefore(sep, advAnchor.beforeEl);
+            advAnchor.parent.insertBefore(item, advAnchor.beforeEl);
+          } else {
+            const sep = document.createElement('div');
+            sep.className = 'agy-sg-native-sep';
+            item.style.marginBottom = '4px';
+            pop.appendChild(sep);
+            pop.appendChild(item);
+          }
         }
 
         // 2. Conversation right-click menu -> add "移入分组 ▸"
         if (state.lastRightClicked && Date.now() - state.rightClickAt < 1500 && !pop.querySelector('[data-agy-sg-move-item]')) {
-          if (/置顶|归档|重命名|删除|Pin|Archive|Rename|Delete/i.test(text)) {
+          if (/置顶|归档|重命名|删除|Pin|Archive|Rename|Delete/i.test(text) && !isCustomizeMain) {
             const ctx = { ...state.lastRightClicked };
             const curGid = state.store.assignments[ctx.convId];
             const curGrp = state.store.groups.find((g) => g.id === curGid);
@@ -1145,6 +1163,7 @@
             item.className = 'agy-sg-native-item';
             item.setAttribute('role', 'menuitem');
             item.setAttribute('data-agy-sg-move-item', '1');
+            item.style.marginBottom = '3px';
             item.innerHTML = `<span>移入分组${curGrp ? ` (${escapeHtml(curGrp.name)})` : ''}</span><span style="opacity:0.6;">▸</span>`;
             item.addEventListener('click', (e) => {
               e.stopPropagation();
@@ -1208,7 +1227,7 @@
       setInterval(() => {
         if (document.hidden) return;
         refreshMeta(false);
-      }, 4000);
+      }, 3500);
     }
 
     if (document.readyState === 'loading') {

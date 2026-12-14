@@ -69,21 +69,46 @@ async function testLiveConversationService() {
   console.log(`[PASS] Live ConversationService returned ${list.length} conversations (all titled)`);
 }
 
-function testPreloadClickDispatchAndFiltering() {
+function testPreloadBehaviors() {
   const src = fs.readFileSync(path.join(__dirname, 'preload_groups.js'), 'utf8');
-  assert(src.includes('findClickableTargetInsideRow'), 'Missing findClickableTargetInsideRow');
-  assert(src.includes('dispatchRealClick'), 'Missing dispatchRealClick');
-  assert(src.includes('tryExpandShowMoreInSidebar'), 'Missing tryExpandShowMoreInSidebar');
-  assert(!src.includes('display: none !important;\n}\n.agy-sg-ungroup-hover'), 'Hidden native rows must not use display:none');
 
-  // Extract helper functions into a sandboxed VM and verify click targeting & event sequence
+  // 1. Zero-flicker off-screen hide & never un-hide in clickNativeRowByConvId
+  assert(src.includes('left: -9999px !important'), 'Hidden native rows must stay off-screen for zero flicker');
+  const clickFn = src.match(/function clickNativeRowByConvId[\s\S]*?\n    \}/);
+  assert(clickFn, 'Missing clickNativeRowByConvId');
+  assert(!clickFn[0].includes("classList.remove('agy-sg-hidden-native')"), 'clickNativeRowByConvId must NOT remove hidden class (prevents flicker)');
+
+  // 2. Minimal header style (name then chevron, no folder icon) + overflow auto-collapse (MAX_VISIBLE_PER_GROUP = 5) + right spinner
+  assert(!src.includes('agy-sg-folder-ico'), 'Header must not include folder icon (matches clean screenshot style)');
+  assert(src.includes('MAX_VISIBLE_PER_GROUP = 5'), 'Must enforce auto-collapse when items exceed 5');
+  assert(src.includes('显示其余 ${hiddenCount} 项'), 'Must show native-style overflow toggle');
+  assert(src.includes('agy-sg-spinner'), 'Must show right-side spinner for running tasks inside their own group');
+
+  // 3. Running task floats to #1 inside its own group
+  const sortMatch = src.match(/function sortGroupItems[\s\S]*?\n    \}/);
+  assert(sortMatch, 'Missing sortGroupItems');
+  const sortBox = {
+    items: [
+      { id: 'idle-new', isRunning: false, updatedMs: 9000 },
+      { id: 'run-old', isRunning: true, updatedMs: 1000 },
+      { id: 'idle-old', isRunning: false, updatedMs: 2000 },
+      { id: 'run-new', isRunning: true, updatedMs: 5000 }
+    ]
+  };
+  vm.runInNewContext(`${sortMatch[0]}; sortGroupItems(items);`, sortBox);
+  assert.deepStrictEqual(
+    sortBox.items.map((x) => x.id),
+    ['run-new', 'run-old', 'idle-new', 'idle-old'],
+    'Running tasks must float to the top of their own group'
+  );
+  console.log('[PASS] In-group sorting floats running tasks to #1 and preserves updatedMs order');
+
+  // 4. Click targeting skips small action icons and dispatches full pointer+mouse event chain
   const fnMatch = src.match(/function getReactProps[\s\S]*?function dispatchRealClick[\s\S]*?\n    \}/);
   assert(fnMatch, 'Could not extract click helper functions');
-
   const eventsFired = [];
   let reactClicked = false;
   let iconClicked = false;
-
   const iconBtn = {
     tagName: 'BUTTON',
     closest: () => null,
@@ -109,27 +134,19 @@ function testPreloadClickDispatchAndFiltering() {
     querySelector: () => null,
     dispatchEvent: () => {}
   };
-
   class MockEvent { constructor(type, opts) { this.type = type; this.opts = opts; } }
-  const sandbox = {
-    window: {},
-    MouseEvent: MockEvent,
-    PointerEvent: MockEvent,
-    row,
-    result: null
-  };
+  const sandbox = { window: {}, MouseEvent: MockEvent, PointerEvent: MockEvent, row, result: null };
   vm.runInNewContext(`${fnMatch[0]}\nconst target = findClickableTargetInsideRow(row);\nresult = dispatchRealClick(target);`, sandbox);
-
-  assert.strictEqual(sandbox.result, true, 'dispatchRealClick should return true');
-  assert.strictEqual(iconClicked, false, 'Must NOT click small right-side icon button');
-  assert.strictEqual(reactClicked, true, 'Must trigger main conversation React click handler');
-  assert.deepStrictEqual(eventsFired, ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'], 'Must dispatch full pointer+mouse click sequence');
-  console.log('[PASS] Click targeting skips small action icons and dispatches full pointer+mouse sequence to React row');
+  assert.strictEqual(sandbox.result, true);
+  assert.strictEqual(iconClicked, false);
+  assert.strictEqual(reactClicked, true);
+  assert.deepStrictEqual(eventsFired, ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
+  console.log('[PASS] Zero-flicker off-screen click targeting & full pointer+mouse dispatch verified');
 }
 
 (async () => {
   await testLiveConversationService();
-  testPreloadClickDispatchAndFiltering();
+  testPreloadBehaviors();
   console.log('[ALL SELF-CHECKS PASSED]');
 })().catch((err) => {
   console.error('[SELF-CHECK FAILED]', err);
