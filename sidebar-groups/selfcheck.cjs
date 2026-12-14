@@ -151,7 +151,15 @@ function testPreloadBehaviors() {
   // 2. GPT-style group menu items (重命名 / 归档聊天 / 新建分区 / 移除分区)
   assert(src.includes('<span>重命名</span>') && src.includes('<span>归档聊天</span>') && src.includes('<span>新建分区</span>') && src.includes('<span>移除分区</span>'), 'Group menu must match GPT reference options');
 
-  // 3. Freeze DOM rebuild during drag + container-level delegated drop + capture-phase dragstart
+  // 3. No innerHTML-vs-template infinite loop, own-DOM MutationObserver guard, TextNode-safe drag, solid drop zone, no divider line, larger header font
+  assert(!src.includes('if (box.innerHTML !=='), 'Must NEVER compare template string against box.innerHTML (causes infinite re-render flicker)');
+  assert(src.includes('if (!force && state.lastRenderedHtml === nextHtml) return;'), 'Must diff against state.lastRenderedHtml');
+  assert(src.includes('isMutatingOwnDom') && src.includes('isOwnDomNode'), 'MutationObserver must ignore self-mutations');
+  assert(src.includes('function toElement(node)'), 'Must safely handle TextNode targets during drag/drop');
+  assert(src.includes('.is-dragging-conv .agy-sg-section * {\n  pointer-events: none !important;'), 'Must make expanded sections solid drop zones during drag');
+  const containerCss = src.match(/#\$\{IDS\.container\}\s*\{[\s\S]*?\}/);
+  assert(containerCss && !containerCss[0].includes('border-bottom'), 'Folders container must NOT render a bottom divider line');
+  assert(src.includes('font-size: 13.5px;'), 'Group header font size must be enlarged to 13.5px');
   assert(src.includes('if (state.draggingConvId || state.draggingGroupId) return;'), 'renderFolders must freeze DOM rebuild during active drag');
   assert(src.includes('bindFoldersContainerDelegation'), 'Must use delegated drag/drop listeners on folders container');
   assert(src.includes("document.addEventListener('dragstart'"), 'Must capture dragstart globally for reliable dragging');
