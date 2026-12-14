@@ -142,8 +142,33 @@ async function testLiveGetState() {
   console.log(`[PASS] Live quota-bar get-state & incremental offset refresh verified (${r2.conv ? `${r2.conv.contextPct}% of ${r2.conv.contextMaxTokens}` : 'no conv'})`);
 }
 
+function testUsagePriorityOverUnderestimatedCwm() {
+  const src = fs.readFileSync(path.join(__dirname, 'main_bridge.js'), 'utf8');
+  const fnMatch = src.match(/function extractMetaFromGeneratorList[\s\S]*?(?=\n\s*ipcMain\.handle)/);
+  assert(fnMatch, 'Missing extractMetaFromGeneratorList');
+  const box = { out: null };
+  const sampleList = [{
+    chatModel: {
+      modelDisplayName: 'Gemini 4 Neon',
+      usage: { inputTokens: '4354', cacheReadTokens: '415168', outputTokens: '708' },
+      chatStartMetadata: {
+        contextWindowMetadata: {
+          estimatedTokensUsed: 335341,
+          maxContextTokens: 512000,
+          tokenBreakdown: { totalTokens: 335341, groups: [] }
+        }
+      }
+    }
+  }];
+  vm.runInNewContext(`${fnMatch[0]}; out = extractMetaFromGeneratorList(${JSON.stringify(sampleList)}, new Map(), null);`, box);
+  assert.strictEqual(box.out.usageTokens, 420230);
+  assert.strictEqual(Math.round((box.out.usageTokens / box.out.maxContextTokens) * 100), 82);
+  console.log('[PASS] Real usageTokens (420.2K / 512K = 82%) prioritized over underestimated local estimate (335.3K)');
+}
+
 (async () => {
   testPostCompactionReset();
+  testUsagePriorityOverUnderestimatedCwm();
   testNativeRingParser();
   await testLiveGetState();
   console.log('[ALL QUOTA-BAR SELF-CHECKS PASSED]');

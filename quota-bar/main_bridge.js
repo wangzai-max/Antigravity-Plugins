@@ -194,7 +194,7 @@
               out.cacheReadTokens += c;
               out.outputTokens += o;
               if (idx >= out.lastPlannerStep) out.lastPlannerStep = idx;
-              if (i + c > 0) out.contextTokens = i + c;
+              if (i + c + o > 0) out.contextTokens = i + c + o;
             }
           } catch {}
         }
@@ -212,6 +212,7 @@
     function extractMetaFromGeneratorList(list, modelMap, prevData) {
       let maxContextTokens = (prevData && prevData.maxContextTokens) || 0;
       let estimatedTokensUsed = 0;
+      let usageTokens = 0;
       let systemBaseTokens = (prevData && prevData.systemBaseTokens) || 0;
       let modelLabel = '';
       let lastBreakdownStep = (prevData && prevData.lastBreakdownStep) || -1;
@@ -224,6 +225,12 @@
           const mEnum = (item.plannerConfig && item.plannerConfig.requestedModel && (item.plannerConfig.requestedModel.model || item.plannerConfig.requestedModel.alias)) || cm.model || '';
           const rawLbl = cm.modelDisplayName || (item.plannerConfig && item.plannerConfig.modelName) || cm.responseModel || '';
           modelLabel = (mEnum && modelMap.get(String(mEnum))) || (rawLbl && modelMap.get(String(rawLbl).toLowerCase())) || rawLbl || mEnum || '';
+        }
+        if (!usageTokens && cm.usage && typeof cm.usage === 'object') {
+          const uIn = Number(cm.usage.inputTokens) || 0;
+          const uCache = Number(cm.usage.cacheReadTokens) || 0;
+          const uOut = Number(cm.usage.outputTokens) || 0;
+          if (uIn + uCache + uOut > 0) usageTokens = uIn + uCache + uOut;
         }
         const cwm = cm.chatStartMetadata && cm.chatStartMetadata.contextWindowMetadata;
         if (cwm) {
@@ -247,12 +254,13 @@
             if (sysSum > 0) systemBaseTokens = sysSum;
           }
         }
-        if (estimatedTokensUsed > 0 && maxContextTokens > 0 && modelLabel) break;
+        if ((usageTokens > 0 || estimatedTokensUsed > 0) && maxContextTokens > 0 && modelLabel) break;
       }
 
       return {
         maxContextTokens,
         estimatedTokensUsed: estimatedTokensUsed || (prevData && prevData.estimatedTokensUsed) || 0,
+        usageTokens: usageTokens || (prevData && prevData.usageTokens) || 0,
         systemBaseTokens,
         modelLabel: modelLabel || (prevData && prevData.modelLabel) || '',
         lastBreakdownStep
@@ -326,6 +334,10 @@
         if (gmIsPreCompaction) {
           ctxTok = (gm.systemBaseTokens || 35000) + (parsed.lastCheckpointOutTokens || 0);
           postCompactEstimate = true;
+        } else if (parsed.contextTokens > 0 && (parsed.lastPlannerStep > gm.lastBreakdownStep || !gm.usageTokens)) {
+          ctxTok = parsed.contextTokens;
+        } else if (gm.usageTokens > 0) {
+          ctxTok = gm.usageTokens;
         } else if (gm.estimatedTokensUsed > 0) {
           ctxTok = gm.estimatedTokensUsed;
         } else {
