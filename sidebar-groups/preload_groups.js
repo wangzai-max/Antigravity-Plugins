@@ -254,7 +254,16 @@
   opacity: 0.72;
 }
 .agy-sg-hidden-native {
-  display: none !important;
+  position: absolute !important;
+  width: 0 !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  overflow: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 .agy-sg-ungroup-hover {
   outline: 1px dashed rgba(156, 163, 175, 0.55);
@@ -521,17 +530,120 @@
       persistStore();
     }
 
+    function getReactProps(el) {
+      if (!el) return null;
+      const key = Object.keys(el).find((k) => k.startsWith('__reactProps$'));
+      return key ? el[key] : null;
+    }
+
+    function findClickableTargetInsideRow(row) {
+      if (!row) return null;
+      // 1. Prefer an element inside row (or row itself) whose React props expose onClick / onMouseDown / onPointerDown
+      const candidates = [row, ...Array.from(row.querySelectorAll('a, button, [role="button"], div, span'))];
+      for (const el of candidates) {
+        if (el.closest && el.closest('.agy-sg-running-tag')) continue;
+        // Skip small action buttons (like archive/pin/more icons on the right)
+        if (el !== row && el.tagName === 'BUTTON') {
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.width <= 36 && r.height <= 36) continue;
+        }
+        const rp = getReactProps(el);
+        if (rp && (typeof rp.onClick === 'function' || typeof rp.onMouseDown === 'function' || typeof rp.onPointerDown === 'function')) {
+          return el;
+        }
+      }
+      // 2. Fallback to anchor or primary non-icon button inside row
+      const anchor = row.querySelector('a[href*="/c/"], a');
+      if (anchor) return anchor;
+      const btns = Array.from(row.querySelectorAll('button, [role="button"]')).filter((b) => {
+        const r = b.getBoundingClientRect();
+        return r.width === 0 || r.width > 40;
+      });
+      return btns[0] || row;
+    }
+
+    function dispatchRealClick(target) {
+      if (!target) return false;
+      const common = { bubbles: true, cancelable: true, composed: true, view: window, button: 0, buttons: 1 };
+      try {
+        if (typeof PointerEvent === 'function') {
+          target.dispatchEvent(new PointerEvent('pointerdown', { ...common, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+        }
+        target.dispatchEvent(new MouseEvent('mousedown', common));
+        if (typeof PointerEvent === 'function') {
+          target.dispatchEvent(new PointerEvent('pointerup', { ...common, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }));
+        }
+        target.dispatchEvent(new MouseEvent('mouseup', { ...common, buttons: 0 }));
+        target.dispatchEvent(new MouseEvent('click', { ...common, buttons: 0 }));
+        return true;
+      } catch {
+        try { target.click(); return true; } catch { return false; }
+      }
+    }
+
+    function tryExpandShowMoreInSidebar() {
+      const sidebar = findSidebarScrollContainer();
+      if (!sidebar) return false;
+      const btns = Array.from(sidebar.querySelectorAll('button, [role="button"], div, span')).filter((el) => {
+        if (!isVisibleEl(el) || el.closest(`#${IDS.container}`)) return false;
+        const txt = (el.textContent || '').trim();
+        return /^显示其余\s*\d+\s*项|^Show\s+\d+\s+more/i.test(txt);
+      });
+      if (btns.length > 0) {
+        dispatchRealClick(btns[0]);
+        return true;
+      }
+      return false;
+    }
+
+    function clickNativeRowByConvId(cid) {
+      const sidebar = findSidebarScrollContainer();
+      const scope = sidebar || document;
+      const candidates = Array.from(scope.querySelectorAll(
+        `[data-agy-sg-native-id="${cid}"], [data-cascade-id="${cid}"], [data-conversation-id="${cid}"], a[href*="/c/${cid}"]`
+      )).filter((el) => {
+        if (el.closest(`#${IDS.container}`)) return false;
+        if (el.getAttribute('data-testid') === 'conversation-view') return false;
+        return true;
+      });
+      const nativeRow = candidates[0] || null;
+      if (!nativeRow) return false;
+
+      const wasHidden = nativeRow.classList.contains('agy-sg-hidden-native');
+      if (wasHidden) nativeRow.classList.remove('agy-sg-hidden-native');
+      const target = findClickableTargetInsideRow(nativeRow);
+      const ok = dispatchRealClick(target);
+      if (wasHidden) {
+        setTimeout(() => {
+          nativeRow.classList.add('agy-sg-hidden-native');
+          renderAll();
+        }, 120);
+      }
+      return ok;
+    }
+
     function navigateToConversation(convId) {
       const cid = String(convId || '').trim().toLowerCase();
       if (!UUID_RE.test(cid)) return;
-      const nativeEl = document.querySelector(`[data-agy-sg-native-id="${cid}"]`) || document.querySelector(`a[href*="/c/${cid}"]`);
-      if (nativeEl) {
-        const wasHidden = nativeEl.classList.contains('agy-sg-hidden-native');
-        if (wasHidden) nativeEl.classList.remove('agy-sg-hidden-native');
-        nativeEl.click();
-        if (wasHidden) setTimeout(() => renderAll(), 40);
+
+      if (clickNativeRowByConvId(cid)) return;
+
+      // If the conversation is currently collapsed under "显示其余 N 项", expand it first and then click
+      if (tryExpandShowMoreInSidebar()) {
+        setTimeout(() => {
+          const sidebar = findSidebarScrollContainer();
+          if (sidebar) syncNativeRows(sidebar);
+          if (!clickNativeRowByConvId(cid)) {
+            fallbackUrlNavigate(cid);
+          }
+        }, 160);
         return;
       }
+
+      fallbackUrlNavigate(cid);
+    }
+
+    function fallbackUrlNavigate(cid) {
       try {
         window.history.pushState({}, '', `/c/${cid}`);
         window.dispatchEvent(new PopStateEvent('popstate'));
