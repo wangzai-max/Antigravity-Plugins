@@ -146,7 +146,7 @@
         const curPinned = Boolean(state.meta.conversations[convId] && state.meta.conversations[convId].pinned);
         origInvoke('agy-sidebar-groups:update-conv', convId, { pinned: !curPinned }).then(() => refreshMeta(true));
       } else if (actionId === '__agy_sg_archive_conv__') {
-        origInvoke('agy-sidebar-groups:update-conv', convId, { archived: true }).then(() => refreshMeta(true));
+        archiveSingleConversation(convId);
       } else if (actionId === '__agy_sg_delete_conv__') {
         openConfirmDialog('永久删除对话', `确定要永久删除「${convTitle || resolveConvTitle(convId) || convId.slice(0, 8)}」吗？此操作无法撤销。`, async () => {
           await origInvoke('agy-sidebar-groups:delete-conv', convId);
@@ -188,12 +188,15 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 6px 8px 6px;
-  max-height: 48vh;
-  overflow-y: auto;
+  padding: 4px 8px 8px;
+  flex: 0 0 auto;
   flex-shrink: 0;
+  width: 100%;
+  box-sizing: border-box;
+  max-height: none;
+  overflow: visible;
   position: relative;
-  z-index: 5;
+  z-index: 2;
   font-family: inherit;
   user-select: none;
   -webkit-app-region: no-drag;
@@ -318,8 +321,50 @@
 .agy-sg-item-right {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.agy-sg-item-status {
+  display: inline-flex;
+  align-items: center;
   gap: 5px;
   flex-shrink: 0;
+}
+.agy-sg-item-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.agy-sg-item:hover .agy-sg-item-status {
+  display: none;
+}
+.agy-sg-item:hover .agy-sg-item-actions {
+  display: inline-flex;
+}
+.agy-sg-item-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground, #9ca3af);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.agy-sg-item-action svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+.agy-sg-item-action:hover {
+  color: var(--foreground, #f3f4f6);
+  background: color-mix(in srgb, var(--foreground, #fff) 10%, transparent);
 }
 .agy-sg-item-time {
   font-size: 11.5px;
@@ -646,12 +691,40 @@ body.agy-sg-dragging-body {
       persistStore();
     }
 
+    async function archiveSingleConversation(convId) {
+      const cid = String(convId || '').trim().toLowerCase();
+      if (!UUID_RE.test(cid)) return;
+      if (!state.meta.conversations) state.meta.conversations = {};
+      const prev = state.meta.conversations[cid] ? { ...state.meta.conversations[cid] } : null;
+      state.meta.conversations[cid] = { ...(prev || { id: cid }), archived: true };
+      renderAll(true);
+      try {
+        const res = await origInvoke('agy-sidebar-groups:update-conv', cid, { archived: true });
+        if (!res || !res.ok) {
+          if (prev) state.meta.conversations[cid] = prev;
+          else delete state.meta.conversations[cid];
+          renderAll(true);
+          return;
+        }
+        await refreshMeta(true);
+      } catch {
+        if (prev) state.meta.conversations[cid] = prev;
+        else delete state.meta.conversations[cid];
+        renderAll(true);
+      }
+    }
+
     async function archiveGroupConversations(group) {
       const cids = Object.entries(state.store.assignments)
         .filter(([, gid]) => gid === group.id)
         .map(([cid]) => cid);
       if (cids.length === 0) return;
       openConfirmDialog('归档聊天', `确定要将分区「${group.name}」内的 ${cids.length} 条对话全部归档吗？`, async () => {
+        if (!state.meta.conversations) state.meta.conversations = {};
+        for (const cid of cids) {
+          state.meta.conversations[cid] = { ...(state.meta.conversations[cid] || { id: cid }), archived: true };
+        }
+        renderAll(true);
         await Promise.all(cids.map((cid) => origInvoke('agy-sidebar-groups:update-conv', cid, { archived: true }).catch(() => null)));
         await refreshMeta(true);
       });
@@ -981,7 +1054,9 @@ body.agy-sg-dragging-body {
 
     function hitTestPointerDrop(x, y, kind, convId, groupId, assignments) {
       const box = document.getElementById(IDS.container);
+      let boxRect = null;
       if (box && isVisibleEl(box)) {
+        boxRect = box.getBoundingClientRect();
         const secs = Array.from(box.querySelectorAll('.agy-sg-section[data-group-id]'));
         for (const sec of secs) {
           const r = sec.getBoundingClientRect();
@@ -998,8 +1073,10 @@ body.agy-sg-dragging-body {
         const sb = (state.cachedSidebar && state.cachedSidebar.isConnected) ? state.cachedSidebar : findSidebarScrollContainer();
         if (sb) {
           const r = sb.getBoundingClientRect();
-          if (x >= Math.max(0, r.left - 8) && x <= r.right + 16 && y >= r.top - 4 && y <= Math.max(r.bottom + 40, window.innerHeight)) {
-            return { targetKind: 'ungroup', targetGroupId: '', targetEl: sb };
+          const minUngroupY = boxRect ? (boxRect.bottom + 2) : (r.top - 4);
+          if (x >= Math.max(0, r.left - 8) && x <= r.right + 16 && y >= minUngroupY && y <= Math.max(r.bottom + 40, window.innerHeight)) {
+            const ungroupTargetEl = (box && box.parentElement === sb && box.nextElementSibling) ? box.nextElementSibling : sb;
+            return { targetKind: 'ungroup', targetGroupId: '', targetEl: ungroupTargetEl };
           }
         }
       }
@@ -1095,6 +1172,23 @@ body.agy-sg-dragging-body {
           }
           return;
         }
+        const convArchiveBtn = el.closest('[data-conv-archive]');
+        if (convArchiveBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          archiveSingleConversation(convArchiveBtn.getAttribute('data-conv-archive'));
+          return;
+        }
+        const convMoreBtn = el.closest('[data-conv-more]');
+        if (convMoreBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const cid = convMoreBtn.getAttribute('data-conv-more');
+          const itemEl = convMoreBtn.closest('.agy-sg-item[data-conv-id]');
+          const title = (itemEl && itemEl.querySelector('.agy-sg-item-title')?.textContent || '').trim();
+          showNativeGroupItemContextMenu(cid, title);
+          return;
+        }
         const item = el.closest('.agy-sg-item[data-conv-id]');
         if (item) {
           e.stopPropagation();
@@ -1126,26 +1220,41 @@ body.agy-sg-dragging-body {
     }
 
     function ensureFoldersContainer(sidebarScroll) {
+      if (!sidebarScroll) return null;
       let box = document.getElementById(IDS.container);
       if (!box) {
         box = document.createElement('div');
         box.id = IDS.container;
       }
       bindFoldersContainerDelegation(box);
-      const parent = sidebarScroll && sidebarScroll.parentElement;
-      if (parent) {
-        if (box.nextElementSibling !== sidebarScroll) {
-          state.isMutatingOwnDom = true;
-          try { parent.insertBefore(box, sidebarScroll); } finally { state.isMutatingOwnDom = false; }
-        }
-      } else if (sidebarScroll && !sidebarScroll.contains(box)) {
+
+      // Mount directly inside sidebarScroll at the very top so groups and native conversations share one seamless scroll area
+      if (sidebarScroll.firstElementChild !== box) {
         state.isMutatingOwnDom = true;
-        try { sidebarScroll.insertBefore(box, sidebarScroll.firstChild); } finally { state.isMutatingOwnDom = false; }
+        try {
+          sidebarScroll.insertBefore(box, sidebarScroll.firstChild);
+        } finally {
+          state.isMutatingOwnDom = false;
+        }
       }
+
+      // Match horizontal alignment with native sidebar content (avoid double horizontal padding)
+      try {
+        const sbCs = window.getComputedStyle(sidebarScroll);
+        const sbPadL = parseFloat(sbCs.paddingLeft) || 0;
+        const desiredPadX = sbPadL >= 6 ? '0px' : '8px';
+        if (box.style.paddingLeft !== desiredPadX) {
+          box.style.paddingLeft = desiredPadX;
+          box.style.paddingRight = desiredPadX;
+        }
+      } catch {}
+
       return box;
     }
 
     const SPINNER_SVG = `<svg class="agy-sg-spinner" viewBox="0 0 16 16" fill="none" aria-label="执行中"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.8"></circle><path d="M13.5 8a5.5 5.5 0 0 0-5.5-5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg>`;
+    const ARCHIVE_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="3" rx="1"></rect><path d="M3 5.5v7A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5v-7"></path><path d="M8 7.5v4"></path><path d="M6.2 9.8L8 11.6l1.8-1.8"></path></svg>`;
+    const MORE_VERT_SVG = `<svg viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="3.8" r="1.15"></circle><circle cx="8" cy="8" r="1.15"></circle><circle cx="8" cy="12.2" r="1.15"></circle></svg>`;
 
     function buildFoldersHtml() {
       if (state.store.groups.length === 0) return '';
@@ -1184,10 +1293,11 @@ body.agy-sg-dragging-body {
         } else {
           listInnerHtml = visibleItems.map((c) => {
             const isCur = c.id === activeConvId;
-            const rightHtml = c.isRunning
-              ? `<span class="agy-sg-item-right" title="执行中">${SPINNER_SVG}</span>`
-              : (c.timeStr ? `<span class="agy-sg-item-right"><span class="agy-sg-item-time">${escapeHtml(c.timeStr)}</span></span>` : '');
-            return `<div class="agy-sg-item ${isCur ? 'is-current' : ''}" data-conv-id="${escapeHtml(c.id)}" title="${escapeHtml(c.title)}"><span class="agy-sg-item-title">${escapeHtml(c.title)}</span>${rightHtml}</div>`;
+            const statusHtml = c.isRunning
+              ? `<span class="agy-sg-item-status" title="执行中">${SPINNER_SVG}</span>`
+              : (c.timeStr ? `<span class="agy-sg-item-status"><span class="agy-sg-item-time">${escapeHtml(c.timeStr)}</span></span>` : '');
+            const actionsHtml = `<span class="agy-sg-item-actions"><button type="button" class="agy-sg-item-action" data-conv-archive="${escapeHtml(c.id)}" title="归档" aria-label="归档">${ARCHIVE_SVG}</button><button type="button" class="agy-sg-item-action" data-conv-more="${escapeHtml(c.id)}" title="更多选项" aria-label="更多选项">${MORE_VERT_SVG}</button></span>`;
+            return `<div class="agy-sg-item ${isCur ? 'is-current' : ''}" data-conv-id="${escapeHtml(c.id)}" title="${escapeHtml(c.title)}"><span class="agy-sg-item-title">${escapeHtml(c.title)}</span><span class="agy-sg-item-right">${statusHtml}${actionsHtml}</span></div>`;
           }).join('');
 
           if (hiddenCount > 0) {
@@ -1454,7 +1564,7 @@ body.agy-sg-dragging-body {
         if (e.button !== 0) return;
         const el = toElement(e.target);
         if (!el || el.closest(`#${IDS.menu}`) || el.closest(`#${IDS.modal}`)) return;
-        if (el.closest('[data-group-more], [data-toggle-more]')) return;
+        if (el.closest('[data-group-more], [data-toggle-more], [data-conv-archive], [data-conv-more], .agy-sg-item-action')) return;
 
         // 1. Check group header drag (reorder groups)
         const hdr = el.closest('[data-group-header]');
@@ -1507,6 +1617,16 @@ body.agy-sg-dragging-body {
           state.drag.pending = false;
           document.body.classList.add('agy-sg-dragging-body');
           try { window.getSelection && window.getSelection().removeAllRanges(); } catch {}
+        }
+
+        // Auto-scroll unified sidebar when dragging near top or bottom edges
+        const sb = (state.cachedSidebar && state.cachedSidebar.isConnected) ? state.cachedSidebar : findSidebarScrollContainer();
+        if (sb) {
+          const sbr = sb.getBoundingClientRect();
+          if (e.clientX >= sbr.left - 8 && e.clientX <= sbr.right + 16) {
+            if (e.clientY < sbr.top + 36) sb.scrollTop = Math.max(0, sb.scrollTop - 14);
+            else if (e.clientY > sbr.bottom - 36) sb.scrollTop = sb.scrollTop + 14;
+          }
         }
 
         const hit = hitTestPointerDrop(e.clientX, e.clientY, state.drag.kind, state.drag.convId, state.drag.groupId, state.store.assignments);

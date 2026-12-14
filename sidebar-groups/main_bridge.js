@@ -176,7 +176,7 @@
       const conversations = {};
       let pageToken = '';
       for (let page = 0; page < 6; page++) {
-        const body = { pageSize: 100, includeArchived: false };
+        const body = { pageSize: 100, includeArchived: true };
         if (pageToken) body.pageToken = pageToken;
         const res = await callConnectApi(hub, '/product.v1.ConversationService/ListConversations', body);
         if (!res || !Array.isArray(res.conversations)) break;

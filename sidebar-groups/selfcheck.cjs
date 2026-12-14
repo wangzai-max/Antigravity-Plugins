@@ -142,15 +142,19 @@ function testPointerDragEngineHitTests() {
     getAttribute: (k) => (k === 'data-group-id' ? 'grp_expanded' : ''),
     getBoundingClientRect: () => ({ left: 8, top: 118, right: 248, bottom: 280, width: 240, height: 162 })
   };
+  const mockNativeList = { isConnected: true };
   const mockBox = {
     isConnected: true,
+    parentElement: null,
+    nextElementSibling: mockNativeList,
     getBoundingClientRect: () => ({ left: 0, top: 54, right: 256, bottom: 286, width: 256, height: 232 }),
     querySelectorAll: () => [secEmpty, secExpanded]
   };
   const mockSidebar = {
     isConnected: true,
-    getBoundingClientRect: () => ({ left: 0, top: 290, right: 256, bottom: 720, width: 256, height: 430 })
+    getBoundingClientRect: () => ({ left: 0, top: 54, right: 256, bottom: 720, width: 256, height: 666 })
   };
+  mockBox.parentElement = mockSidebar;
 
   const sandbox = {
     IDS: { container: 'agy-sg-folders' },
@@ -177,6 +181,8 @@ function testPointerDragEngineHitTests() {
     results.unassignedOverIdle = hitTestPointerDrop(120, 420, 'conv', cid, '', {});
     // 6. Drag group header onto another group (reorder)
     results.reorder = hitTestPointerDrop(120, 85, 'group', '', 'grp_expanded', {});
+    // 7. Drag assigned conv over 8px gap between two sections (must NOT falsely trigger ungroup)
+    results.betweenSectionsGap = hitTestPointerDrop(120, 114, 'conv', cid, '', { [cid]: 'grp_expanded' });
   `;
   vm.runInNewContext(code, sandbox);
 
@@ -187,10 +193,12 @@ function testPointerDragEngineHitTests() {
   assert.strictEqual(sandbox.results.crossGroup.targetKind, 'group');
   assert.strictEqual(sandbox.results.crossGroup.targetGroupId, 'grp_empty');
   assert.strictEqual(sandbox.results.dragOut.targetKind, 'ungroup');
+  assert.strictEqual(sandbox.results.dragOut.targetEl, mockNativeList);
   assert.strictEqual(sandbox.results.unassignedOverIdle.targetKind, '');
   assert.strictEqual(sandbox.results.reorder.targetKind, 'reorder');
   assert.strictEqual(sandbox.results.reorder.targetGroupId, 'grp_empty');
-  console.log('[PASS] Pointer drag hit-testing verified (into-empty, into-expanded, cross-group, drag-out ungroup, reorder)');
+  assert.strictEqual(sandbox.results.betweenSectionsGap.targetKind, '');
+  console.log('[PASS] Pointer drag hit-testing verified (into-empty, into-expanded, cross-group, drag-out ungroup, gap-safe, reorder)');
 }
 
 function testPreloadBehaviors() {
@@ -207,6 +215,10 @@ function testPreloadBehaviors() {
   assert(src.includes('font-size: 13.5px;'), 'Group header font size must be 13.5px');
   const containerCss = src.match(/#\$\{IDS\.container\}\s*\{[\s\S]*?\}/);
   assert(containerCss && !containerCss[0].includes('border-bottom'), 'Folders container must NOT render a bottom divider line');
+  assert(containerCss && containerCss[0].includes('max-height: none;') && containerCss[0].includes('overflow: visible;'), 'Folders container must have no height cap / independent scrollbar');
+  assert(src.includes('sidebarScroll.insertBefore(box, sidebarScroll.firstChild)'), 'Folders container must mount inside sidebarScroll for unified scrolling');
+  assert(src.includes('data-conv-archive=') && src.includes('data-conv-more='), 'Grouped conversation rows must include hover archive and vertical-more buttons');
+  assert(src.includes('.agy-sg-item:hover .agy-sg-item-actions'), 'Hover action buttons must toggle via pure CSS :hover');
 
   const sortMatch = src.match(/function sortGroupItems[\s\S]*?\n    \}/);
   const sortBox = {
