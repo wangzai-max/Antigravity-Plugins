@@ -223,6 +223,8 @@ function testPreloadBehaviors() {
   assert(src.includes('agy-sg-gemini-grad') && src.includes('agySgGeminiDash') && src.includes('width: 16px;'), 'Sidebar running spinner must use 16px Gemini gradient breathing ring');
   assert(!src.includes('drop-shadow('), 'Spinner must NOT use CSS drop-shadow filter which blurs rotated small SVGs');
   assert(src.includes('function syncNativeSpinners(') && src.includes('agy-sg-native-gemini-wrap'), 'Must non-destructively replace native sidebar spinners across all sidebar conversations');
+  assert(src.includes('agy-sg-unread-dot') && src.includes('agy-sg-waiting-dot') && src.includes('agy-sg-pin-ico'), 'Must render native-equivalent unread blue dot, waiting dot, and pinned icon');
+  assert(src.includes('function harvestNativeRowState('), 'Must harvest native hidden row states (unread/waiting/pinned/running)');
 
   const ghostFnMatch = src.match(/function computeGhostPosition[\s\S]*?\n    \}/);
   assert(ghostFnMatch, 'Missing computeGhostPosition');
@@ -234,15 +236,15 @@ function testPreloadBehaviors() {
   const sortMatch = src.match(/function sortGroupItems[\s\S]*?\n    \}/);
   const sortBox = {
     items: [
-      { id: 'idle-new', isRunning: false, updatedMs: 9000 },
-      { id: 'run-old', isRunning: true, updatedMs: 1000 },
-      { id: 'idle-old', isRunning: false, updatedMs: 2000 },
-      { id: 'run-new', isRunning: true, updatedMs: 5000 }
+      { id: 'idle-new', isRunning: false, isWaiting: false, isPinned: false, updatedMs: 9000 },
+      { id: 'pin-old', isRunning: false, isWaiting: false, isPinned: true, updatedMs: 1500 },
+      { id: 'wait-mid', isRunning: false, isWaiting: true, isPinned: false, updatedMs: 3000 },
+      { id: 'run-new', isRunning: true, isWaiting: false, isPinned: false, updatedMs: 5000 }
     ]
   };
   vm.runInNewContext(`${sortMatch[0]}; sortGroupItems(items);`, sortBox);
-  assert.deepStrictEqual(sortBox.items.map((x) => x.id), ['run-new', 'run-old', 'idle-new', 'idle-old']);
-  console.log('[PASS] Preload zero-flicker CSS, anti-loop diffing, UI rules, and in-group running sort verified');
+  assert.deepStrictEqual(sortBox.items.map((x) => x.id), ['run-new', 'wait-mid', 'pin-old', 'idle-new']);
+  console.log('[PASS] Preload zero-flicker CSS, anti-loop diffing, UI rules, and full native state sort verified');
 }
 
 (async () => {

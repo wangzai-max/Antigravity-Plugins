@@ -196,6 +196,9 @@
             title,
             updatedMs,
             isRunning,
+            isWaiting: false,
+            isUnread: false,
+            lastUserViewMs: 0,
             pinned: Boolean(ann.pinned),
             archived: Boolean(ann.archived)
           };
@@ -214,22 +217,40 @@
         if (!item || typeof item !== 'object') continue;
         const cid = String(id).trim().toLowerCase();
         if (!UUID_RE.test(cid)) continue;
-        const isWaiting = Array.isArray(item.waitingSteps) && item.waitingSteps.length > 0;
-        const isRun = item.status === 'CASCADE_RUN_STATUS_RUNNING' || isWaiting;
-        const tTitle = String((item.annotations && item.annotations.title) || item.summary || '').trim();
+        const ann = (item.annotations && typeof item.annotations === 'object') ? item.annotations : {};
+        const isWaiting = (Array.isArray(item.waitingSteps) && item.waitingSteps.length > 0) || /WAITING/i.test(String(item.status || ''));
+        const isRun = !isWaiting && item.status === 'CASCADE_RUN_STATUS_RUNNING';
+        const tTitle = String(ann.title || item.summary || '').trim();
         const tMs = item.lastModifiedTime ? (Date.parse(item.lastModifiedTime) || 0) : 0;
+        const viewMs = ann.lastUserViewTime ? (Date.parse(ann.lastUserViewTime) || 0) : 0;
         if (conversations[cid]) {
-          if (isRun) conversations[cid].isRunning = true;
+          if (isWaiting) {
+            conversations[cid].isWaiting = true;
+            conversations[cid].isRunning = false;
+          } else if (isRun) {
+            conversations[cid].isRunning = true;
+          }
           if (!conversations[cid].title && tTitle) conversations[cid].title = tTitle;
           if (tMs > conversations[cid].updatedMs) conversations[cid].updatedMs = tMs;
+          if (viewMs > conversations[cid].lastUserViewMs) conversations[cid].lastUserViewMs = viewMs;
+          if (ann.pinned) conversations[cid].pinned = true;
+          const finalUpd = conversations[cid].updatedMs || tMs;
+          const finalView = conversations[cid].lastUserViewMs || viewMs;
+          conversations[cid].isUnread = !conversations[cid].isRunning && !conversations[cid].isWaiting && (
+            Boolean(ann.unread) || (finalView > 0 && finalUpd > finalView + 1500)
+          );
         } else {
+          const unread = !isRun && !isWaiting && (Boolean(ann.unread) || (viewMs > 0 && tMs > viewMs + 1500));
           conversations[cid] = {
             id: cid,
             title: tTitle,
             updatedMs: tMs,
             isRunning: isRun,
-            pinned: false,
-            archived: Boolean(item.annotations && item.annotations.archived)
+            isWaiting,
+            isUnread: unread,
+            lastUserViewMs: viewMs,
+            pinned: Boolean(ann.pinned),
+            archived: Boolean(ann.archived)
           };
         }
       }

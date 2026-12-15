@@ -31,6 +31,7 @@
       store: { version: 2, groups: [], assignments: {}, titles: {} },
       meta: { conversations: {} },
       domMeta: {},
+      localReadAt: new Map(),
       expandedOverflowGroups: new Set(),
       // Unified pointer drag state (zero reliance on flaky HTML5 DnD)
       drag: {
@@ -321,6 +322,40 @@
   background: color-mix(in srgb, var(--foreground, #fff) 11%, transparent);
   color: var(--foreground, #ffffff);
   font-weight: 500;
+}
+.agy-sg-item.is-unread,
+.agy-sg-item.is-waiting {
+  color: var(--foreground, #ffffff);
+  font-weight: 500;
+}
+.agy-sg-unread-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #3B82F6;
+  flex-shrink: 0;
+}
+.agy-sg-waiting-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #F59E0B;
+  flex-shrink: 0;
+  animation: agySgWaitPulse 1.6s ease-in-out infinite;
+}
+@keyframes agySgWaitPulse {
+  0%, 100% { transform: scale(0.92); opacity: 0.85; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
+.agy-sg-pin-ico {
+  display: block;
+  width: 12px;
+  height: 12px;
+  color: var(--muted-foreground, #8e929b);
+  opacity: 0.85;
+  flex-shrink: 0;
 }
 .agy-sg-item-title {
   min-width: 0;
@@ -835,8 +870,13 @@ body.agy-sg-dragging-body {
 
     function sortGroupItems(items) {
       return items.sort((a, b) => {
-        if (Boolean(a.isRunning) !== Boolean(b.isRunning)) {
-          return a.isRunning ? -1 : 1;
+        const aActive = Boolean(a.isRunning || a.isWaiting);
+        const bActive = Boolean(b.isRunning || b.isWaiting);
+        if (aActive !== bActive) {
+          return aActive ? -1 : 1;
+        }
+        if (Boolean(a.isPinned) !== Boolean(b.isPinned)) {
+          return a.isPinned ? -1 : 1;
         }
         return (b.updatedMs || 0) - (a.updatedMs || 0);
       });
@@ -934,11 +974,25 @@ body.agy-sg-dragging-body {
       const cid = String(convId || '').trim().toLowerCase();
       if (!UUID_RE.test(cid)) return;
 
+      // Optimistically mark as read immediately so the unread blue dot disappears with 0ms delay
+      state.localReadAt.set(cid, Date.now());
+      if (state.meta && state.meta.conversations && state.meta.conversations[cid]) {
+        state.meta.conversations[cid].isUnread = false;
+      }
+      if (state.domMeta[cid]) {
+        state.domMeta[cid].isUnreadDom = false;
+      }
+
       const box = document.getElementById(IDS.container);
       if (box) {
         box.querySelectorAll('.agy-sg-item.is-current').forEach((n) => n.classList.remove('is-current'));
         const clicked = box.querySelector(`.agy-sg-item[data-conv-id="${cid}"]`);
-        if (clicked) clicked.classList.add('is-current');
+        if (clicked) {
+          clicked.classList.add('is-current');
+          clicked.classList.remove('is-unread');
+          const dot = clicked.querySelector('.agy-sg-unread-dot');
+          if (dot) dot.remove();
+        }
       }
 
       if (clickNativeRowByConvId(cid)) {
@@ -1432,6 +1486,7 @@ body.agy-sg-dragging-body {
     }
 
     const SPINNER_SVG = `<svg class="agy-sg-spinner" viewBox="0 0 24 24" fill="none" shape-rendering="geometricPrecision" aria-label="执行中"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-opacity="0.14" stroke-width="2.1"></circle><circle cx="12" cy="12" r="8.5" stroke="url(#agy-sg-gemini-grad)" stroke-width="2.5" stroke-linecap="round" class="agy-sg-spinner-arc"></circle></svg>`;
+    const PIN_SVG = `<svg class="agy-sg-pin-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-label="已置顶"><path d="M9.8 2.4l3.8 3.8-1.4 1.4-1.2-.3-2.5 2.5.4 1.7-1.1 1.1-2.2-2.2-3.2 3.2-.6-.6 3.2-3.2-2.2-2.2 1.1-1.1 1.7.4 2.5-2.5-.3-1.2 1.4-1.4z"></path></svg>`;
     const ARCHIVE_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="3" rx="1"></rect><path d="M3 5.5v7A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5v-7"></path><path d="M8 7.5v4"></path><path d="M6.2 9.8L8 11.6l1.8-1.8"></path></svg>`;
     const MORE_VERT_SVG = `<svg viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="3.8" r="1.15"></circle><circle cx="8" cy="8" r="1.15"></circle><circle cx="8" cy="12.2" r="1.15"></circle></svg>`;
 
@@ -1448,12 +1503,22 @@ body.agy-sg-dragging-body {
         const domInfo = state.domMeta[cid] || {};
         const title = resolveConvTitle(cid) || `对话 ${cid.slice(0, 8)}`;
         const timeStr = fmtRelativeTime(lsInfo.updatedMs) || domInfo.time || '';
+        const isWaiting = Boolean(lsInfo.isWaiting || domInfo.isWaitingDom);
+        const isRunning = !isWaiting && Boolean(lsInfo.isRunning || domInfo.isRunningDom);
+        const isPinned = Boolean(lsInfo.pinned || domInfo.isPinnedDom);
+        const localReadAt = state.localReadAt.get(cid) || 0;
+        const updatedMs = lsInfo.updatedMs || 0;
+        const suppressedByLocalRead = localReadAt > 0 && (updatedMs === 0 || localReadAt >= updatedMs - 500) && !domInfo.isUnreadDom;
+        const isUnread = cid !== activeConvId && !isRunning && !isWaiting && !suppressedByLocalRead && Boolean(domInfo.isUnreadDom || lsInfo.isUnread);
         byGroup.get(gid).push({
           id: cid,
           title,
           timeStr,
-          updatedMs: lsInfo.updatedMs || 0,
-          isRunning: Boolean(lsInfo.isRunning)
+          updatedMs,
+          isRunning,
+          isWaiting,
+          isPinned,
+          isUnread
         });
       }
       for (const list of byGroup.values()) {
@@ -1472,11 +1537,25 @@ body.agy-sg-dragging-body {
         } else {
           listInnerHtml = visibleItems.map((c) => {
             const isCur = c.id === activeConvId;
-            const statusHtml = c.isRunning
-              ? `<span class="agy-sg-item-status" title="执行中">${SPINNER_SVG}</span>`
-              : (c.timeStr ? `<span class="agy-sg-item-status"><span class="agy-sg-item-time">${escapeHtml(c.timeStr)}</span></span>` : '');
+            const statusParts = [];
+            if (c.isPinned) {
+              statusParts.push(`<span title="已置顶">${PIN_SVG}</span>`);
+            }
+            if (c.isWaiting) {
+              statusParts.push(`<span class="agy-sg-waiting-dot" title="等待确认" aria-label="等待确认"></span>`);
+            } else if (c.isRunning) {
+              statusParts.push(`<span title="执行中">${SPINNER_SVG}</span>`);
+            } else {
+              if (c.timeStr) statusParts.push(`<span class="agy-sg-item-time">${escapeHtml(c.timeStr)}</span>`);
+              if (c.isUnread) statusParts.push(`<span class="agy-sg-unread-dot" title="未读" aria-label="未读"></span>`);
+            }
+            const statusHtml = statusParts.length > 0 ? `<span class="agy-sg-item-status">${statusParts.join('')}</span>` : '';
             const actionsHtml = `<span class="agy-sg-item-actions"><button type="button" class="agy-sg-item-action" data-conv-archive="${escapeHtml(c.id)}" title="归档" aria-label="归档">${ARCHIVE_SVG}</button><button type="button" class="agy-sg-item-action" data-conv-more="${escapeHtml(c.id)}" title="更多选项" aria-label="更多选项">${MORE_VERT_SVG}</button></span>`;
-            return `<div class="agy-sg-item ${isCur ? 'is-current' : ''}" data-conv-id="${escapeHtml(c.id)}" title="${escapeHtml(c.title)}"><span class="agy-sg-item-title">${escapeHtml(c.title)}</span><span class="agy-sg-item-right">${statusHtml}${actionsHtml}</span></div>`;
+            const cls = ['agy-sg-item'];
+            if (isCur) cls.push('is-current');
+            if (c.isUnread) cls.push('is-unread');
+            if (c.isWaiting) cls.push('is-waiting');
+            return `<div class="${cls.join(' ')}" data-conv-id="${escapeHtml(c.id)}" title="${escapeHtml(c.title)}"><span class="agy-sg-item-title">${escapeHtml(c.title)}</span><span class="agy-sg-item-right">${statusHtml}${actionsHtml}</span></div>`;
           }).join('');
 
           if (hiddenCount > 0) {
@@ -1580,9 +1659,58 @@ body.agy-sg-dragging-body {
       }
     }
 
+    function harvestNativeRowState(row) {
+      let isUnreadDom = false;
+      let isWaitingDom = false;
+      let isPinnedDom = false;
+      let isRunningDom = false;
+
+      try {
+        if (findNativeSpinElement(row)) isRunningDom = true;
+
+        const nodes = row.querySelectorAll('span, div');
+        for (const n of nodes) {
+          if (n.closest('.agy-sg-native-gemini-wrap') || n.closest('button')) continue;
+          if ((n.textContent || '').trim().length > 0) continue;
+          const cs = window.getComputedStyle(n);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+          const w = parseFloat(cs.width) || 0;
+          const h = parseFloat(cs.height) || 0;
+          if (w < 4 || w > 12 || h < 4 || h > 12 || Math.abs(w - h) > 2) continue;
+          const br = cs.borderRadius || '';
+          const isRound = br.includes('%') ? parseFloat(br) >= 45 : (parseFloat(br) >= w * 0.4);
+          if (!isRound) continue;
+          const bg = cs.backgroundColor || '';
+          const m = bg.match(/rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\s*\)/i);
+          if (!m) continue;
+          const r = Number(m[1]), g = Number(m[2]), b = Number(m[3]), a = m[4] === undefined ? 1 : Number(m[4]);
+          if (a < 0.25) continue;
+          if (b >= 150 && b > r + 35 && b >= g) {
+            isUnreadDom = true;
+          } else if (r >= 180 && g >= 100 && b < 120) {
+            isWaitingDom = true;
+          }
+        }
+
+        const rowMetaText = `${row.getAttribute('aria-label') || ''} ${row.getAttribute('data-unread') || ''}`;
+        if (/unread|未读/i.test(rowMetaText) || row.getAttribute('data-unread') === 'true') {
+          isUnreadDom = true;
+        }
+        if (row.querySelector('[data-testid*="unread" i], [aria-label*="未读"], [aria-label*="unread" i]')) {
+          isUnreadDom = true;
+        }
+        if (row.querySelector('[data-testid*="pin" i], [aria-label*="置顶"], [aria-label*="Pinned" i]')) {
+          isPinnedDom = true;
+        }
+      } catch {}
+
+      return { isUnreadDom, isWaitingDom, isPinnedDom, isRunningDom };
+    }
+
     function syncNativeRows(sidebarScroll) {
       const rows = getNativeSidebarRows(sidebarScroll);
       let titlesDirty = false;
+      let statusChanged = false;
       if (!state.store.titles || typeof state.store.titles !== 'object') state.store.titles = {};
 
       state.isMutatingOwnDom = true;
@@ -1594,15 +1722,30 @@ body.agy-sg-dragging-body {
           if (!row.classList.contains('agy-sg-draggable-row')) {
             row.classList.add('agy-sg-draggable-row');
           }
-          if (!state.domMeta[convId]) {
-            const harvested = extractTitleAndTimeFromRow(row);
-            if (harvested.title) {
-              state.domMeta[convId] = harvested;
-              if (state.store.assignments[convId] && state.store.titles[convId] !== harvested.title) {
-                state.store.titles[convId] = harvested.title;
-                titlesDirty = true;
-              }
-            }
+          const prev = state.domMeta[convId];
+          const textInfo = prev && prev.title ? prev : extractTitleAndTimeFromRow(row);
+          const st = harvestNativeRowState(row);
+          const nextMeta = {
+            title: textInfo.title || (prev && prev.title) || '',
+            time: textInfo.time || (prev && prev.time) || '',
+            isUnreadDom: st.isUnreadDom,
+            isWaitingDom: st.isWaitingDom,
+            isPinnedDom: st.isPinnedDom,
+            isRunningDom: st.isRunningDom
+          };
+          if (
+            !prev ||
+            prev.isUnreadDom !== nextMeta.isUnreadDom ||
+            prev.isWaitingDom !== nextMeta.isWaitingDom ||
+            prev.isPinnedDom !== nextMeta.isPinnedDom ||
+            prev.isRunningDom !== nextMeta.isRunningDom
+          ) {
+            statusChanged = true;
+          }
+          state.domMeta[convId] = nextMeta;
+          if (nextMeta.title && state.store.assignments[convId] && state.store.titles[convId] !== nextMeta.title) {
+            state.store.titles[convId] = nextMeta.title;
+            titlesDirty = true;
           }
         }
       } finally {
@@ -1614,6 +1757,7 @@ body.agy-sg-dragging-body {
       if (titlesDirty) {
         origInvoke('agy-sidebar-groups:save', state.store).catch(() => {});
       }
+      return statusChanged;
     }
 
     function openGroupManageMenu(x, y, group) {
@@ -1776,7 +1920,7 @@ body.agy-sg-dragging-body {
         if (meta && meta.conversations) {
           state.meta = meta;
           const sig = Object.values(meta.conversations)
-            .map((c) => `${c.id}:${c.title}:${c.isRunning ? 1 : 0}:${c.archived ? 1 : 0}:${Math.floor((c.updatedMs || 0) / 60000)}`)
+            .map((c) => `${c.id}:${c.title}:${c.isRunning ? 1 : 0}:${c.isWaiting ? 1 : 0}:${c.isUnread ? 1 : 0}:${c.pinned ? 1 : 0}:${c.archived ? 1 : 0}:${Math.floor((c.updatedMs || 0) / 60000)}`)
             .sort()
             .join('|');
           if (!force && sig === state.lastMetaSig) {
@@ -2003,7 +2147,11 @@ body.agy-sg-dragging-body {
         if (hasSidebarChange && !spinTimer) {
           spinTimer = setTimeout(() => {
             spinTimer = null;
-            syncNativeSpinners(findSidebarScrollContainer());
+            const curSb = findSidebarScrollContainer();
+            if (curSb) {
+              const changed = syncNativeRows(curSb);
+              if (changed) renderFolders(curSb, false);
+            }
           }, 60);
         }
         if (hasNewPopup && !menuTimer) {
