@@ -1154,10 +1154,14 @@ body.agy-sg-dragging-body {
   margin: 0 !important;
 }`;
       const css = hiddenIds.length === 0 ? '' : hiddenIds.map((cid) =>
-        `[data-agy-sg-sidebar="1"] [data-cascade-id="${cid}" i],
+        `[data-agy-sg-sidebar="1"] [data-agy-sg-slot-id="${cid}" i],
+[data-agy-sg-sidebar="1"] [data-cascade-id="${cid}" i],
 [data-agy-sg-sidebar="1"] [data-conversation-id="${cid}" i],
 [data-agy-sg-sidebar="1"] a[href*="/c/${cid}" i],
+[data-agy-sg-sidebar="1"] div.w-full.h-full:has(> [data-cascade-id="${cid}" i]),
+[data-agy-sg-sidebar="1"] div.w-full.h-full:has(> div > [data-cascade-id="${cid}" i]),
 [data-agy-sg-sidebar="1"] li:has(> [data-cascade-id="${cid}" i]),
+[data-agy-sg-sidebar="1"] li:has(> div [data-cascade-id="${cid}" i]),
 [data-agy-sg-sidebar="1"] li:has(> [data-conversation-id="${cid}" i]),
 [data-agy-sg-sidebar="1"] li:has(> a[href*="/c/${cid}" i]) ${hideProps}`
       ).join('\n');
@@ -1707,6 +1711,39 @@ body.agy-sg-dragging-body {
       return { isUnreadDom, isWaitingDom, isPinnedDom, isRunningDom };
     }
 
+    function findNativeRowSlot(row, convId, sidebarScroll) {
+      let cur = row;
+      let steps = 0;
+      while (cur && cur.parentElement && cur.parentElement !== sidebarScroll && steps < 6) {
+        const parent = cur.parentElement;
+        if (!sidebarScroll.contains(parent)) break;
+        if (parent.id === IDS.container) break;
+        // Stop if parent holds multiple distinct conversations or extra sibling rows/headers
+        const idNodes = parent.querySelectorAll('[data-cascade-id], [data-conversation-id], a[href*="/c/"]');
+        let hasOtherConv = false;
+        for (const n of idNodes) {
+          const nid = extractUuidFromEl(n);
+          if (nid && nid !== convId) {
+            hasOtherConv = true;
+            break;
+          }
+        }
+        if (hasOtherConv) break;
+        // Stop if parent has visible non-row siblings (like section title or Show More button)
+        const kids = Array.from(parent.children).filter((k) => k !== cur);
+        const hasExtraUiSibling = kids.some((k) => {
+          if (k.id === IDS.container) return true;
+          if (k.tagName === 'BUTTON' || k.querySelector('button, [role="heading"], h1, h2, h3, h4')) return true;
+          const t = (k.textContent || '').trim();
+          return t.length > 0;
+        });
+        if (hasExtraUiSibling) break;
+        cur = parent;
+        steps++;
+      }
+      return cur;
+    }
+
     function syncNativeRows(sidebarScroll) {
       const rows = getNativeSidebarRows(sidebarScroll);
       let titlesDirty = false;
@@ -1718,6 +1755,10 @@ body.agy-sg-dragging-body {
         for (const { row, convId } of rows) {
           if (row.getAttribute('data-agy-sg-native-id') !== convId) {
             row.setAttribute('data-agy-sg-native-id', convId);
+          }
+          const slot = findNativeRowSlot(row, convId, sidebarScroll);
+          if (slot && slot.getAttribute('data-agy-sg-slot-id') !== convId) {
+            slot.setAttribute('data-agy-sg-slot-id', convId);
           }
           if (!row.classList.contains('agy-sg-draggable-row')) {
             row.classList.add('agy-sg-draggable-row');

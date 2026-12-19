@@ -209,6 +209,7 @@ function testPreloadBehaviors() {
   assert(src.includes('isMutatingOwnDom') && src.includes('isOwnDomNode'), 'MutationObserver must ignore self-mutations');
   assert(src.includes('function syncDynamicHideRules('), 'Must use dynamic CSS attribute rules for zero flicker');
   assert(src.includes('[data-agy-sg-sidebar="1"] [data-cascade-id="${cid}" i]'), 'Must target data-cascade-id case-insensitively');
+  assert(src.includes('[data-agy-sg-sidebar="1"] [data-agy-sg-slot-id="${cid}" i]') && src.includes('div.w-full.h-full:has(> div > [data-cascade-id="${cid}" i])'), 'Must hide outer row wrapper slot to prevent flex gap accumulation');
   assert(!src.includes('draggable="true"'), 'Must NOT use flaky HTML5 draggable attributes (uses pure Pointer drag engine)');
   assert(src.includes("document.addEventListener('pointerdown'") && src.includes("document.addEventListener('pointermove'") && src.includes("window.addEventListener('pointerup'"), 'Must use full Pointer drag lifecycle');
   assert(src.includes("item.textContent = '新建分区';"), 'Customize menu item must be plain text 新建分区');
